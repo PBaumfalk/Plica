@@ -1,5 +1,5 @@
 {
-  "id": "2d807a15-7b0f-45de-9a6c-436f9c0697e3",
+  "id": "97bb29f3-7888-484a-98f7-c972cb80f9f4",
   "prevId": "c8911df9-8eed-46a1-a312-3ef1fde41364",
   "version": "7",
   "dialect": "postgresql",
@@ -1464,7 +1464,29 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "oauth_codes_user_idx": {
+          "name": "oauth_codes_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "oauth_codes_client_id_oauth_clients_id_fk": {
           "name": "oauth_codes_client_id_oauth_clients_id_fk",
@@ -1769,7 +1791,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "oauth_tokens_kind_check": {
+          "name": "oauth_tokens_kind_check",
+          "value": "\"oauth_tokens\".\"kind\" in ('access', 'refresh')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.pdf_templates": {

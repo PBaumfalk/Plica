@@ -9,7 +9,7 @@
  */
 import "server-only";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm";
 import { audit } from "../audit";
 import { can } from "../auth/rbac";
 import { config } from "../config";
@@ -86,6 +86,8 @@ export function redirectUriAllowed(uri: string, allow = config().mcpRedirectUris
     return false;
   }
   if (url.hash || url.username || url.password || uri.includes("#")) return false;
+  // Kodierte Schrägstriche, Backslashes und Punkte könnten einen Pfad-Präfix unterlaufen
+  if (/%(2f|5c|2e)|\\/i.test(uri) || /\/\.\.?(\/|$|\?)/.test(uri)) return false;
   if (url.protocol === "http:") return LOOPBACK.has(url.hostname);
   return url.protocol === "https:" && inAllowList(url, uri, allow);
 }
@@ -291,34 +293,43 @@ export async function revokeUserGrants(userId: string, opts: { workspaceId?: str
 export async function exchangeCode(p: { code?: string; redirect_uri?: string; client_id?: string; code_verifier?: string; resource?: string }): Promise<TokenResponse> {
   if (!p.code || !p.redirect_uri || !p.client_id || !p.code_verifier) throw new OAuthError("invalid_request", "code, redirect_uri, client_id und code_verifier sind Pflicht.");
   const hash = hashToken(p.code);
-  const code = await db.query.oauthCodes.findFirst({ where: eq(schema.oauthCodes.codeHash, hash) });
-  if (!code) throw new OAuthError("invalid_grant", "Unbekannter Code.");
-  if (code.usedAt) {
+  // Eine Transaktion mit Zeilensperre auf dem Code: Parallele Einlösungen warten und sehen
+  // danach den Grant der ersten – und widerrufen ihn. Fehler werden zurückgegeben statt
+  // geworfen, damit der verbrauchte Code (usedAt) auch bei einem Fehlversuch bestehen bleibt.
+  type Out = { ok: true; tokens: TokenResponse; grant: typeof schema.oauthGrants.$inferSelect } | { ok: false; error: OAuthError; replayGrant?: string | null };
+  const out: Out = await db.transaction(async (tx) => {
+    const [code] = await tx.select().from(schema.oauthCodes).where(eq(schema.oauthCodes.codeHash, hash)).for("update");
+    const err = (code: string, msg: string): Out => ({ ok: false, error: new OAuthError(code, msg) });
+    if (!code) return err("invalid_grant", "Unbekannter Code.");
     // Zweites Einlösen: Der Code ist womöglich abgefangen worden – alles aus diesem Code widerrufen (RFC 6749, 4.1.2)
-    if (code.grantId) await revokeGrant(code.grantId, { userId: null, reason: "code_replay" });
-    throw new OAuthError("invalid_grant", "Code bereits eingelöst.");
+    if (code.usedAt) return { ok: false, error: new OAuthError("invalid_grant", "Code bereits eingelöst."), replayGrant: code.grantId };
+    // Ein Fehlversuch verbraucht den Code: kein Durchprobieren von Verifiern
+    await tx.update(schema.oauthCodes).set({ usedAt: new Date() }).where(eq(schema.oauthCodes.codeHash, hash));
+    if (code.expiresAt.getTime() <= Date.now()) return err("invalid_grant", "Code abgelaufen.");
+    if (code.clientId !== p.client_id || code.redirectUri !== p.redirect_uri) return err("invalid_grant", "Code gehört zu einem anderen Client.");
+    if (!verifyPkce(p.code_verifier!, code.codeChallenge)) return err("invalid_grant", "PKCE-Prüfung fehlgeschlagen.");
+    if (p.resource !== undefined && (!resourceAllowed(p.resource) || (code.resource && stripSlash(p.resource) !== code.resource))) return err("invalid_target", "Die Ressource passt nicht zur Autorisierung.");
+    const role = await currentRole(code.userId, code.workspaceId);
+    if (!role) return err("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
+    const client = await getClient(code.clientId);
+    if (!client) return err("invalid_grant", "Client unbekannt.");
+    // Rolle kann sich seit der Zustimmung geändert haben
+    const scope = scopeString(grantableScopes(scopeSet(code.scope), role));
+    const [grant] = await tx
+      .insert(schema.oauthGrants)
+      .values({ clientId: client.id, clientName: client.name, userId: code.userId, workspaceId: code.workspaceId, scope, resource: code.resource ?? (p.resource ? stripSlash(p.resource) : null) })
+      .returning();
+    await tx.update(schema.oauthCodes).set({ grantId: grant.id }).where(eq(schema.oauthCodes.codeHash, hash));
+    await tx.update(schema.oauthClients).set({ lastUsedAt: new Date() }).where(eq(schema.oauthClients.id, client.id));
+    return { ok: true, tokens: await issueTokens(grant.id, scope, tx), grant };
+  });
+  if (!out.ok) {
+    if (out.replayGrant) await revokeGrant(out.replayGrant, { userId: null, reason: "code_replay" });
+    throw out.error;
   }
-  // Ein Fehlversuch verbraucht den Code: kein Durchprobieren von Verifiern
-  const used = await db.update(schema.oauthCodes).set({ usedAt: new Date() }).where(and(eq(schema.oauthCodes.codeHash, hash), isNull(schema.oauthCodes.usedAt))).returning({ h: schema.oauthCodes.codeHash });
-  if (!used.length) throw new OAuthError("invalid_grant", "Code bereits eingelöst.");
-  if (code.expiresAt.getTime() <= Date.now()) throw new OAuthError("invalid_grant", "Code abgelaufen.");
-  if (code.clientId !== p.client_id || code.redirectUri !== p.redirect_uri) throw new OAuthError("invalid_grant", "Code gehört zu einem anderen Client.");
-  if (!verifyPkce(p.code_verifier, code.codeChallenge)) throw new OAuthError("invalid_grant", "PKCE-Prüfung fehlgeschlagen.");
-  if (p.resource !== undefined && (!resourceAllowed(p.resource) || (code.resource && stripSlash(p.resource) !== code.resource))) throw new OAuthError("invalid_target", "Die Ressource passt nicht zur Autorisierung.");
-  const role = await currentRole(code.userId, code.workspaceId);
-  if (!role) throw new OAuthError("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
-  const client = await getClient(code.clientId);
-  if (!client) throw new OAuthError("invalid_grant", "Client unbekannt.");
-  // Rolle kann sich seit der Zustimmung geändert haben
-  const scope = scopeString(grantableScopes(scopeSet(code.scope), role));
-  const [grant] = await db
-    .insert(schema.oauthGrants)
-    .values({ clientId: client.id, clientName: client.name, userId: code.userId, workspaceId: code.workspaceId, scope, resource: code.resource ?? (p.resource ? stripSlash(p.resource) : null) })
-    .returning();
-  await db.update(schema.oauthCodes).set({ grantId: grant.id }).where(eq(schema.oauthCodes.codeHash, hash));
-  await db.update(schema.oauthClients).set({ lastUsedAt: new Date() }).where(eq(schema.oauthClients.id, client.id));
-  await audit({ workspaceId: grant.workspaceId, userId: grant.userId, action: "mcp.grant_created", targetType: "oauth_grant", targetId: grant.id, meta: { grantId: grant.id, client: grant.clientName, scope } });
-  return issueTokens(grant.id, scope);
+  const g = out.grant;
+  await audit({ workspaceId: g.workspaceId, userId: g.userId, action: "mcp.grant_created", targetType: "oauth_grant", targetId: g.id, meta: { grantId: g.id, client: g.clientName, scope: g.scope } });
+  return out.tokens;
 }
 
 type SuccessorPair = { access_token: string; refresh_token: string; scope: string; issuedAt: number };
@@ -333,10 +344,11 @@ export async function refreshTokens(p: { refresh_token?: string; client_id?: str
   const grant = await db.query.oauthGrants.findFirst({ where: eq(schema.oauthGrants.id, row.grantId) });
   if (!grant || grant.revokedAt) throw new OAuthError("invalid_grant", "Zugang widerrufen.");
   if (grant.clientId !== p.client_id) throw new OAuthError("invalid_grant", "Refresh-Token gehört zu einem anderen Client.");
-  if (row.rotatedAt) return replayRefresh(row);
-  if (row.expiresAt.getTime() <= Date.now()) throw new OAuthError("invalid_grant", "Refresh-Token abgelaufen.");
+  // Alle Prüfungen vor einer Wiederholung: Auch das Wiederholfenster gilt nur bei Zugriff auf den Workspace
   if (p.resource !== undefined && (!resourceAllowed(p.resource) || (grant.resource && stripSlash(p.resource) !== grant.resource))) throw new OAuthError("invalid_target", "Die Ressource passt nicht zum Zugang.");
   if (!(await currentRole(grant.userId, grant.workspaceId, grant.createdAt))) throw new OAuthError("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
+  if (row.rotatedAt) return replayRefresh(row);
+  if (row.expiresAt.getTime() <= Date.now()) throw new OAuthError("invalid_grant", "Refresh-Token abgelaufen.");
 
   // Rotation in einer Transaktion: Zwei gleichzeitige Anfragen mit demselben Token
   // warten auf die Zeilensperre; die zweite sieht danach das Nachfolgepaar.
@@ -353,11 +365,11 @@ export async function refreshTokens(p: { refresh_token?: string; client_id?: str
     if (!again) throw new OAuthError("invalid_grant", "Zugang widerrufen.");
     return replayRefresh(again);
   }
-  // Nachfolgepaare älterer Rotationen dieses Grants nicht länger als nötig aufheben
+  // Das eben rotierte Token war selbst ein Nachfolger: Ältere Nachfolgepaare dieses Grants sind damit benutzt
   await db
     .update(schema.oauthTokens)
     .set({ successor: null })
-    .where(and(eq(schema.oauthTokens.grantId, grant.id), isNotNull(schema.oauthTokens.successor), lt(schema.oauthTokens.rotatedAt, new Date(Date.now() - REFRESH_GRACE_MS))));
+    .where(and(eq(schema.oauthTokens.grantId, grant.id), isNotNull(schema.oauthTokens.successor), ne(schema.oauthTokens.tokenHash, hash)));
   await db.update(schema.oauthClients).set({ lastUsedAt: new Date() }).where(eq(schema.oauthClients.id, grant.clientId));
   return out;
 }
@@ -368,6 +380,8 @@ export async function refreshTokens(p: { refresh_token?: string; client_id?: str
  * Danach: Diebstahl annehmen und den ganzen Grant widerrufen.
  */
 async function replayRefresh(row: typeof schema.oauthTokens.$inferSelect): Promise<TokenResponse> {
+  // Nach dem Fenster sofort löschen, nicht erst in der täglichen Bereinigung
+  if (row.successor && (!row.rotatedAt || Date.now() - row.rotatedAt.getTime() > REFRESH_GRACE_MS)) await db.update(schema.oauthTokens).set({ successor: null }).where(eq(schema.oauthTokens.tokenHash, row.tokenHash));
   if (row.rotatedAt && row.successor && Date.now() - row.rotatedAt.getTime() <= REFRESH_GRACE_MS) {
     const pair = JSON.parse(decrypt(row.successor, SUCCESSOR_PURPOSE)) as SuccessorPair;
     const succ = await db.query.oauthTokens.findFirst({ where: eq(schema.oauthTokens.tokenHash, hashToken(pair.refresh_token)) });

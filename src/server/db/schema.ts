@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import {
   bigserial,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -171,7 +172,7 @@ export const oauthCodes = pgTable("oauth_codes", {
   usedAt: ts("used_at"),
   /** Beim Einlösen entstandener Grant – ein zweites Einlösen widerruft ihn. */
   grantId: uuid("grant_id").references(() => oauthGrants.id, { onDelete: "cascade" }),
-});
+}, (t) => [index("oauth_codes_user_idx").on(t.userId, t.workspaceId)]);
 
 export const oauthTokens = pgTable(
   "oauth_tokens",
@@ -189,7 +190,7 @@ export const oauthTokens = pgTable(
     successor: text("successor"),
     createdAt: now("created_at"),
   },
-  (t) => [index("oauth_tokens_grant_idx").on(t.grantId), index("oauth_tokens_expires_idx").on(t.expiresAt)],
+  (t) => [index("oauth_tokens_grant_idx").on(t.grantId), index("oauth_tokens_expires_idx").on(t.expiresAt), check("oauth_tokens_kind_check", sql`${t.kind} in ('access', 'refresh')`)],
 );
 
 export const forms = pgTable(
