@@ -8,6 +8,7 @@ import { audit } from "../audit";
 import { db, schema } from "../db";
 import { deleteObject, listObjects } from "../storage/s3";
 import { purgeForm, TRASH_DAYS } from "../forms/service";
+import { oauthCleanup } from "../oauth/service";
 
 async function deleteFiles(where: SQL) {
   const rows = await db.select({ id: schema.files.id, key: schema.files.storageKey }).from(schema.files).where(where);
@@ -23,7 +24,7 @@ async function deleteFiles(where: SQL) {
 }
 
 export async function retentionSweep(now = new Date()) {
-  const result = { submissions: 0, forms: 0, files: 0, sessions: 0, drafts: 0, events: 0, orphanObjects: 0 };
+  const result = { submissions: 0, forms: 0, files: 0, sessions: 0, drafts: 0, events: 0, orphanObjects: 0, oauth: { codes: 0, tokens: 0, grants: 0, clients: 0 } };
 
   // 1. Antworten nach Ablauf der Aufbewahrungsfrist (Dateien zuerst)
   const expired = await db.select({ id: schema.submissions.id, ws: schema.submissions.workspaceId }).from(schema.submissions).where(and(isNotNull(schema.submissions.deleteAfter), lt(schema.submissions.deleteAfter, now)));
@@ -59,6 +60,9 @@ export async function retentionSweep(now = new Date()) {
   result.sessions = (await db.delete(schema.sessions).where(lt(schema.sessions.expiresAt, now)).returning({ id: schema.sessions.id })).length;
   const eventCutoff = new Date(now.getTime() - 180 * 86_400_000);
   result.events = (await db.delete(schema.formEvents).where(lt(schema.formEvents.createdAt, eventCutoff)).returning({ id: schema.formEvents.id })).length;
+
+  // 5b. OAuth für KI-Assistenten: abgelaufene Codes und Tokens, tote Zugänge, unbenutzte Clients
+  result.oauth = await oauthCleanup(now);
 
   // 6. Objekte ohne Dateizeile (Absturz zwischen Upload und Speichern) nach 24 h entfernen
   result.orphanObjects = await sweepOrphanObjects(orphanCutoff);

@@ -125,6 +125,68 @@ export const apiTokens = pgTable("api_tokens", {
   createdAt: now("created_at"),
 });
 
+/**
+ * OAuth 2.1 für KI-Assistenten (MCP unter /mcp). Clients registrieren sich
+ * dynamisch (RFC 7591, öffentlich, ohne Secret). Codes und Tokens liegen nur
+ * als sha256 vor.
+ */
+export const oauthClients = pgTable("oauth_clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
+  createdAt: now("created_at"),
+  lastUsedAt: ts("last_used_at"),
+});
+
+/** Zugang eines Clients: gebunden an Person und Workspace, Scopes aus der Zustimmung. */
+export const oauthGrants = pgTable(
+  "oauth_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+    /** Name des Clients zum Zeitpunkt der Zustimmung (Anzeige, Protokoll). */
+    clientName: text("client_name").notNull(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Leerzeichengetrennt: „plica:read“ oder „plica:read plica:write“. */
+    scope: text("scope").notNull(),
+    resource: text("resource"),
+    createdAt: now("created_at"),
+    lastUsedAt: ts("last_used_at"),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [index("oauth_grants_ws_idx").on(t.workspaceId), index("oauth_grants_user_idx").on(t.userId)],
+);
+
+export const oauthCodes = pgTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  scope: text("scope").notNull(),
+  resource: text("resource"),
+  expiresAt: ts("expires_at").notNull(),
+  usedAt: ts("used_at"),
+  /** Beim Einlösen entstandener Grant – ein zweites Einlösen widerruft ihn. */
+  grantId: uuid("grant_id").references(() => oauthGrants.id, { onDelete: "cascade" }),
+});
+
+export const oauthTokens = pgTable(
+  "oauth_tokens",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    grantId: uuid("grant_id").notNull().references(() => oauthGrants.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["access", "refresh"] }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    /** Nur Refresh-Tokens: einmal benutzt. Erneute Verwendung widerruft den Grant. */
+    rotatedAt: ts("rotated_at"),
+    createdAt: now("created_at"),
+  },
+  (t) => [index("oauth_tokens_grant_idx").on(t.grantId), index("oauth_tokens_expires_idx").on(t.expiresAt)],
+);
+
 export const forms = pgTable(
   "forms",
   {

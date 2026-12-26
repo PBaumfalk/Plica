@@ -19,6 +19,7 @@ import { db, schema } from "../db";
 import type { Role } from "../db/schema";
 import { decrypt, encrypt } from "../lib/crypto";
 import { needsSetup } from "../setup";
+import { safeNextPath } from "@/lib/next-path";
 
 export const OIDC_CALLBACK_PATH = "/api/auth/oidc/callback";
 const STATE_TTL_MS = 10 * 60_000;
@@ -79,19 +80,7 @@ function requireOidc(): OidcConfig {
 
 export const redirectUri = () => `${config().APP_URL}${OIDC_CALLBACK_PATH}`;
 
-/** Nur Pfade dieser Instanz: kein Schema, kein //host, keine Steuerzeichen oder Punktsegmente. */
-export function safeNextPath(v: unknown): string {
-  if (typeof v !== "string" || v.length > 500 || !v.startsWith("/") || v.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(v)) return "/";
-  if (/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(v)) return "/";
-  try {
-    const base = new URL("http://plica.invalid");
-    const u = new URL(v, base);
-    const out = u.pathname + u.search + u.hash;
-    return u.origin === base.origin && !out.startsWith("//") ? out : "/";
-  } catch {
-    return "/";
-  }
-}
+export { safeNextPath };
 
 interface LoginState {
   verifier: string;

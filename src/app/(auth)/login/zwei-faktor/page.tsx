@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { FormRow, Input } from "@/components/ui/input";
+import { needsFullNavigation, safeNextPath } from "@/lib/next-path";
 import { logout, verifySecondFactor } from "@/server/actions/auth";
 
 export default function SecondFactorPage() {
@@ -21,7 +22,9 @@ export default function SecondFactorPage() {
           start(async () => {
             const r = await verifySecondFactor(code);
             if (!r.ok) return setError(r.error);
-            router.replace("/");
+            const next = safeNextPath(new URLSearchParams(window.location.search).get("next"));
+            if (needsFullNavigation(next)) return void window.location.assign(next);
+            router.replace(next);
             router.refresh();
           });
         }}

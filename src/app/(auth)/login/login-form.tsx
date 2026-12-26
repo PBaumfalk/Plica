@@ -3,9 +3,11 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { FormRow, Input } from "@/components/ui/input";
+import { needsFullNavigation } from "@/lib/next-path";
 import { login } from "@/server/actions/auth";
 
-export function LoginForm({ sso, showLocal, ssoError }: { sso: { name: string } | null; showLocal: boolean; ssoError: string | null }) {
+export function LoginForm({ sso, showLocal, ssoError, next = "/" }: { sso: { name: string } | null; showLocal: boolean; ssoError: string | null; next?: string }) {
+  const q = next !== "/" ? `?next=${encodeURIComponent(next)}` : "";
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +19,10 @@ export function LoginForm({ sso, showLocal, ssoError }: { sso: { name: string } 
     start(async () => {
       const r = await login({ email: String(fd.get("email")), password: String(fd.get("password")) });
       if (!r.ok) return setError(r.error);
-      router.replace(r.data.next === "mfa" ? "/login/zwei-faktor" : "/");
+      if (r.data.next === "mfa") return void (router.replace(`/login/zwei-faktor${q}`), router.refresh());
+      // Route-Handler (z. B. OAuth-Zustimmung) sind keine App-Seiten: volle Navigation
+      if (needsFullNavigation(next)) return void window.location.assign(next);
+      router.replace(next);
       router.refresh();
     });
   }
@@ -30,7 +35,7 @@ export function LoginForm({ sso, showLocal, ssoError }: { sso: { name: string } 
         <div className="mt-6">
           {/* Normaler Link: Die Route leitet per GET zum Anbieter weiter (kein Formular, CSP form-action bleibt 'self'). */}
           <Button asChild variant="primary" size="lg" className="w-full justify-center">
-            <a href="/api/auth/oidc/start">Mit {sso.name} anmelden</a>
+            <a href={`/api/auth/oidc/start${q}`}>Mit {sso.name} anmelden</a>
           </Button>
         </div>
       )}

@@ -77,8 +77,10 @@ export interface Viewer {
 }
 
 /** Aktuelle Sitzung (pro Request zwischengespeichert). */
-export const getViewer = cache(async (): Promise<Viewer | null> => {
-  const token = (await cookies()).get(cookieName())?.value;
+export const getViewer = cache(async (): Promise<Viewer | null> => viewerForToken((await cookies()).get(cookieName())?.value));
+
+/** Sitzung zu einem Cookie-Wert – für Route-Handler, die das Cookie selbst aus dem Request lesen. */
+export async function viewerForToken(token: string | undefined): Promise<Viewer | null> {
   if (!token || token.length > 100) return null;
   const id = sha256(token);
   const row = await db.query.sessions.findFirst({ where: and(eq(schema.sessions.id, id), gt(schema.sessions.expiresAt, new Date())) });
@@ -115,7 +117,7 @@ export const getViewer = cache(async (): Promise<Viewer | null> => {
     workspace,
     role,
   };
-});
+}
 
 export type AuthedViewer = Viewer & { workspace: { id: string; name: string }; role: Role };
 

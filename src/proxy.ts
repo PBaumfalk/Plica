@@ -7,6 +7,9 @@ import { NextResponse, type NextRequest } from "next/server";
 const PUBLIC_PREFIXES = ["/f/", "/r/", "/api/public/", "/embed.js", "/_next/", "/favicon", "/healthz"];
 const isPublicPath = (p: string) => PUBLIC_PREFIXES.some((x) => p.startsWith(x));
 const isFramable = (p: string) => p.startsWith("/f/") || p.startsWith("/r/");
+/** MCP und OAuth: JSON-Endpunkte wie die API. Die Zustimmungsseite setzt ihre CSP selbst (form-action mit dem Client). */
+const isConsent = (p: string) => p === "/oauth/authorize";
+const isApiLike = (p: string) => p.startsWith("/api/") || p === "/mcp" || p.startsWith("/.well-known/oauth-") || (p.startsWith("/oauth/") && !isConsent(p));
 
 function hostOf(url: string | undefined) {
   try {
@@ -54,17 +57,19 @@ export function proxy(req: NextRequest) {
   // Datei-Downloads setzen eine eigene, strengere CSP (sandbox) in der Route.
   // Seiten bekommen die Nonce-CSP. API-Routen liefern JSON oder Dateien und setzen
   // ihre eigenen, strengeren Header (z. B. „sandbox“ für Downloads) – nicht überschreiben.
-  if (!path.startsWith("/api/")) res.headers.set("content-security-policy", csp);
+  if (isConsent(path)) {
+    // CSP, Referrer-Policy und Cache-Header setzt die Route selbst
+  } else if (!isApiLike(path)) res.headers.set("content-security-policy", csp);
   else res.headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
   res.headers.set("x-content-type-options", "nosniff");
-  res.headers.set("referrer-policy", isPublicPath(path) ? "no-referrer" : "same-origin");
+  res.headers.set("referrer-policy", isPublicPath(path) || isConsent(path) ? "no-referrer" : "same-origin");
   res.headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
   res.headers.set("cross-origin-opener-policy", "same-origin");
   if (!isFramable(path)) res.headers.set("x-frame-options", "DENY");
   if (isPublicPath(path)) res.headers.set("x-robots-tag", "noindex, nofollow");
   if (process.env.APP_URL?.startsWith("https://")) res.headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
   // Öffentliche Formularbilder dürfen lange gecacht werden (Inhalt ändert sich unter derselben ID nie).
-  if (path.startsWith("/api/") && !path.startsWith("/api/public/assets/")) res.headers.set("cache-control", "no-store");
+  if ((isApiLike(path) || isConsent(path)) && !path.startsWith("/api/public/assets/") && path !== "/oauth/consent.css") res.headers.set("cache-control", "no-store");
   return res;
 }
 

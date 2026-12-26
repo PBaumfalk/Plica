@@ -51,6 +51,8 @@ const Env = z.object({
   OIDC_LOGOUT: bool.default(false),
   /** „hidden“: Anmeldung mit Passwort nur noch über /login?lokal=1 (Notzugang). */
   LOCAL_LOGIN: z.enum(["visible", "hidden"]).default("visible"),
+  /** MCP-Server unter /mcp mit eigenem OAuth (KI-Assistenten wie Claude). Aus: alle zugehörigen Routen liefern 404. */
+  MCP_ENABLED: bool.default(false),
 });
 
 export interface OidcConfig {
