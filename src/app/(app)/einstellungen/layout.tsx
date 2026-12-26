@@ -1,6 +1,7 @@
 import { requireViewer } from "@/server/auth/session";
 import { can } from "@/server/auth/rbac";
 import { SettingsNav } from "@/components/settings/settings-nav";
+import { config } from "@/server/config";
 
 export default async function SettingsLayout({ children }: { children: React.ReactNode }) {
   const v = await requireViewer();
@@ -10,6 +11,7 @@ export default async function SettingsLayout({ children }: { children: React.Rea
     ...(can(v.role, "workspace.manage") ? [{ href: "/einstellungen/workspace", label: "Workspace" }] : []),
     ...(can(v.role, "audit.read") ? [{ href: "/einstellungen/protokoll", label: "Protokoll" }] : []),
     ...(can(v.role, "tokens.manage") ? [{ href: "/einstellungen/api", label: "API und Webhooks" }] : []),
+    ...(config().MCP_ENABLED ? [{ href: "/einstellungen/verbindungen", label: "Verbundene Anwendungen" }] : []),
   ];
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8 sm:py-10">

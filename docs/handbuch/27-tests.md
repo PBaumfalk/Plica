@@ -5,7 +5,7 @@
 | Befehl | Was geprüft wird | Voraussetzung |
 |---|---|---|
 | `pnpm test` | Unit-Tests und Integrations-/Sicherheitstests (Vitest) gegen eine echte Datenbank `plica_test` und den Bucket `plica-test` | `pnpm dev:services` |
-| `pnpm test:e2e` | Browser-Ende-zu-Ende (Playwright, Chromium) gegen einen frischen Produktions-Build auf Port 4711 mit Datenbank `plica_e2e`, Bucket `plica-e2e`, echtem Worker und Mailpit | `pnpm dev:services`, `pnpm exec playwright install chromium` |
+| `pnpm test:e2e` | Browser-Ende-zu-Ende (Playwright, Chromium) gegen einen frischen Produktions-Build auf Port 4711 (anderer Port: `E2E_PORT=4712`) mit Datenbank `plica_e2e`, Bucket `plica-e2e`, echtem Worker und Mailpit | `pnpm dev:services`, `pnpm exec playwright install chromium` |
 | `scripts/docker-lifecycle-test.sh` (auch `pnpm test:lifecycle`) | Produktions-Image: Build, Start, Einrichtung, Einreichung mit Datei, Worker inkl. Wiederaufnahme nach Absturz, PDF, Sicherung, Totalverlust, Wiederherstellung | Docker, `openssl`, Playwright-Chromium |
 | `pnpm docs:check` | Relative Links und Anker in `README.md` und `docs/` | – |
 | `pnpm docs:abnahme <url> <code>` | Spielt [Erste Schritte](00-erste-schritte.md) gegen eine frisch installierte, noch nicht eingerichtete Instanz nach (Einrichtung, Einladung, Vorlage, vier Einreichungen, Bearbeitung, PDF, Generator), prüft jedes erwartete Ergebnis und erzeugt die Bilder in `docs/bilder/` | frische Installation mit `scripts/install.sh`, Playwright-Chromium, `sips` (macOS), `pdftotext`/`pdftoppm` (Poppler) |

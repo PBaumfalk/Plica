@@ -265,35 +265,50 @@ async function scopedIds(workspaceId: string, ids: string[]) {
   return rows;
 }
 
-export async function setStatus(workspaceId: string, userId: string, ids: string[], status: SubmissionStatus) {
+/** Mit `requireAll`: Fehlt eine der Einsendungen im Workspace, wird nichts geändert. */
+function assertAll(rows: { id: string }[], ids: string[], requireAll?: boolean) {
+  if (!requireAll) return;
+  const found = new Set(rows.map((r) => r.id));
+  const missing = [...new Set(ids)].filter((i) => !found.has(i));
+  if (missing.length) throw new NotFound(`Antwort (${missing.slice(0, 5).join(", ")})`);
+}
+
+/** Ganz oder gar nicht: alle Statuswechsel in einer Transaktion. */
+export async function setStatus(workspaceId: string, userId: string, ids: string[], status: SubmissionStatus, source: "ui" | "mcp" = "ui", opts: { requireAll?: boolean } = {}) {
   if (!STATUSES.includes(status)) throw new Error("invalid status");
   const rows = await scopedIds(workspaceId, ids);
-  let changed = 0;
-  for (const r of rows) {
-    if (r.status === status) continue;
-    // Zentral über emitStatusChanged: Verlauf, Workflow-Auslöser und Schleifenschutz an einer Stelle
-    if (!(await emitStatusChanged({ submissionId: r.id, from: r.status, to: status, userId, source: "ui" }))) continue;
-    changed++;
-  }
-  return changed;
+  assertAll(rows, ids, opts.requireAll);
+  return db.transaction(async (tx) => {
+    let changed = 0;
+    for (const r of rows) {
+      if (r.status === status) continue;
+      // Zentral über emitStatusChanged: Verlauf, Workflow-Auslöser und Schleifenschutz an einer Stelle
+      if (!(await emitStatusChanged({ submissionId: r.id, from: r.status, to: status, userId, source, tx }))) continue;
+      changed++;
+    }
+    return changed;
+  });
 }
 
 function cleanTag(t: string) {
   return t.trim().replace(/\s+/g, " ").slice(0, 40);
 }
 
-export async function changeTags(workspaceId: string, userId: string, ids: string[], add: string[], remove: string[]) {
+export async function changeTags(workspaceId: string, userId: string, ids: string[], add: string[], remove: string[], opts: { requireAll?: boolean } = {}) {
   const addC = add.map(cleanTag).filter(Boolean);
   const remC = remove.map(cleanTag).filter(Boolean);
   const rows = await scopedIds(workspaceId, ids);
-  for (const r of rows) {
-    const next = [...new Set([...r.tags.filter((t) => !remC.includes(t)), ...addC])].slice(0, 30);
-    if (JSON.stringify(next) === JSON.stringify(r.tags)) continue;
-    await db.update(schema.submissions).set({ tags: next, updatedAt: new Date() }).where(eq(schema.submissions.id, r.id));
-    const added = next.filter((t) => !r.tags.includes(t));
-    const removed = r.tags.filter((t) => !next.includes(t));
-    await db.insert(schema.submissionEvents).values({ submissionId: r.id, userId, type: "tags", data: { added, removed } });
-  }
+  assertAll(rows, ids, opts.requireAll);
+  await db.transaction(async (tx) => {
+    for (const r of rows) {
+      const next = [...new Set([...r.tags.filter((t) => !remC.includes(t)), ...addC])].slice(0, 30);
+      if (JSON.stringify(next) === JSON.stringify(r.tags)) continue;
+      await tx.update(schema.submissions).set({ tags: next, updatedAt: new Date() }).where(eq(schema.submissions.id, r.id));
+      const added = next.filter((t) => !r.tags.includes(t));
+      const removed = r.tags.filter((t) => !next.includes(t));
+      await tx.insert(schema.submissionEvents).values({ submissionId: r.id, userId, type: "tags", data: { added, removed } });
+    }
+  });
   return rows.length;
 }
 
@@ -312,9 +327,11 @@ export async function addNote(workspaceId: string, userId: string, submissionId:
   if (!text) throw new Error("empty");
   const [row] = await scopedIds(workspaceId, [submissionId]);
   if (!row) throw new NotFound("Antwort");
-  const [note] = await db.insert(schema.submissionNotes).values({ submissionId, userId, body: text }).returning();
-  await db.insert(schema.submissionEvents).values({ submissionId, userId, type: "note_added", data: { preview: text.slice(0, 80) } });
-  return note;
+  return db.transaction(async (tx) => {
+    const [note] = await tx.insert(schema.submissionNotes).values({ submissionId, userId, body: text }).returning();
+    await tx.insert(schema.submissionEvents).values({ submissionId, userId, type: "note_added", data: { preview: text.slice(0, 80) } });
+    return note;
+  });
 }
 
 export async function deleteNote(workspaceId: string, userId: string, noteId: string, isAdmin: boolean) {

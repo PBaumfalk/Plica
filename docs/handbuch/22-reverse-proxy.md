@@ -153,6 +153,7 @@ Die Verwaltung muss nicht aus dem Internet erreichbar sein. Erreichbar sein müs
 
 - die Browser der Mitarbeitenden (Oberfläche, Einladungs- und Freigabelinks, Rücksprung von authentik nach `/api/auth/oidc/callback`),
 - Systeme, die die REST-API unter `/api/v1` nutzen, etwa j-lawyer.
+- mit `MCP_ENABLED=true` und Claude im Web: `/mcp`, `/oauth/*`, `/.well-known/oauth-*` und bei SSO `/api/auth/oidc/*` – die Server des Assistenten rufen PLICA direkt auf. Einzelheiten: [13 · KI-Assistenten anbinden](13-ki-assistenten-mcp.md#reverse-proxy).
 
 authentik ruft PLICA nicht von sich aus auf. PLICA spricht ausgehend mit authentik; der Rücksprung nach der Anmeldung läuft über den Browser. Eine Sperre auf interne Adressen verträgt sich also mit SSO. Für das Homeoffice brauchen Mitarbeitende dann VPN.
 
@@ -208,6 +209,8 @@ location / {
 }
 ```
 
+Mit eingeschalteter MCP-Anbindung ergänzen Sie in Caddy `/mcp /oauth/* /.well-known/oauth-* /api/auth/oidc/*` in der Zeile `not path …`, in nginx `mcp$|oauth/|\.well-known/oauth-|api/auth/oidc/` in der Pfadliste.
+
 Die Pfadliste muss zu `src/proxy.ts` passen. Prüfen Sie sie nach Updates.
 
 ## Sicherheits-Header
@@ -216,7 +219,7 @@ PLICA setzt die Sicherheits-Header selbst:
 
 | Header | Wert |
 |---|---|
-| `Content-Security-Policy` | Seiten: strikte Richtlinie mit Nonce je Anfrage. API: `default-src 'none'; frame-ancestors 'none'; sandbox` |
+| `Content-Security-Policy` | Seiten: strikte Richtlinie mit Nonce je Anfrage. API, `/mcp`, `/oauth/…`: `default-src 'none'; frame-ancestors 'none'; sandbox`. Die OAuth-Zustimmungsseite setzt eine eigene, skriptlose Richtlinie mit der Rücksprungadresse des Assistenten in `form-action` |
 | `Strict-Transport-Security` | `max-age=31536000; includeSubDomains`, sobald `APP_URL` mit `https://` beginnt |
 | `X-Frame-Options` | `DENY` – außer für `/f/…` und `/r/…`, deren Einbettung `EMBED_ORIGINS` steuert |
 | `X-Content-Type-Options` | `nosniff` |
@@ -224,7 +227,7 @@ PLICA setzt die Sicherheits-Header selbst:
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=(), usb=()` |
 | `Cross-Origin-Opener-Policy` | `same-origin` |
 | `X-Robots-Tag` | `noindex, nofollow` auf öffentlichen Pfaden |
-| `Cache-Control` | `no-store` für die API (außer Formularbildern) |
+| `Cache-Control` | `no-store` für die API (außer Formularbildern), `/mcp` und `/oauth/…` |
 
 Der Proxy muss nichts ergänzen. Fügen Sie vor allem kein eigenes `X-Frame-Options` und keine zweite CSP hinzu: Eingebettete Formulare würden sonst blockiert, und zwei CSP-Header gelten gemeinsam, also strenger als beabsichtigt.
 

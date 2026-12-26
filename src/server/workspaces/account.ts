@@ -4,6 +4,7 @@ import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { audit } from "../audit";
 import { verifyPassword } from "../auth/password";
 import { db, schema } from "../db";
+import { revokeUserGrants } from "../oauth/service";
 import { ServiceError } from "./errors";
 
 export async function updateProfile(userId: string, input: { name: string; email: string; password?: string }) {
@@ -39,10 +40,13 @@ export async function revokeSession(userId: string, currentSessionId: string, id
   const res = await db.delete(schema.sessions).where(and(eq(schema.sessions.userId, userId), sql`${schema.sessions.id} like ${idPrefix + "%"}`)).returning({ id: schema.sessions.id });
   if (!res.length) throw new ServiceError("Sitzung nicht gefunden.");
   await audit({ userId, action: "session.revoked" });
+  // Eine fremde Sitzung beenden heißt meist: Gerät verloren. Verbundene KI-Assistenten gleich mit.
+  await revokeUserGrants(userId, { reason: "session_revoked" });
 }
 
 export async function revokeOtherSessions(userId: string, currentSessionId: string) {
   const res = await db.delete(schema.sessions).where(and(eq(schema.sessions.userId, userId), ne(schema.sessions.id, currentSessionId))).returning({ id: schema.sessions.id });
   await audit({ userId, action: "session.revoked_all", meta: { count: res.length } });
+  await revokeUserGrants(userId, { reason: "sessions_revoked" });
   return res.length;
 }

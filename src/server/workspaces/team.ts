@@ -9,6 +9,7 @@ import { can, canAssign, ROLE_RANK } from "../auth/rbac";
 import { hashPassword, passwordProblem } from "../auth/password";
 import { config } from "../config";
 import { db, schema } from "../db";
+import { revokeUserGrants } from "../oauth/service";
 import type { Role } from "../db/schema";
 import { randomToken, sha256 } from "../lib/crypto";
 import { ServiceError, type Actor } from "./errors";
@@ -66,6 +67,7 @@ export async function removeMember(actor: Actor, targetUserId: string) {
     await tx.update(schema.sessions).set({ workspaceId: null }).where(and(eq(schema.sessions.userId, targetUserId), eq(schema.sessions.workspaceId, actor.workspaceId)));
   });
   await audit({ workspaceId: actor.workspaceId, userId: actor.userId, action: "member.removed", targetType: "user", targetId: targetUserId, meta: { role: m.role } });
+  await revokeUserGrants(targetUserId, { workspaceId: actor.workspaceId, reason: "member_removed", by: actor.userId });
 }
 
 /** Mitglied verlässt den Workspace selbst. */
@@ -74,6 +76,7 @@ export async function leaveWorkspace(actor: Actor) {
   await db.delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, actor.workspaceId), eq(schema.memberships.userId, actor.userId)));
   await db.update(schema.sessions).set({ workspaceId: null }).where(and(eq(schema.sessions.userId, actor.userId), eq(schema.sessions.workspaceId, actor.workspaceId)));
   await audit({ workspaceId: actor.workspaceId, userId: actor.userId, action: "member.left" });
+  await revokeUserGrants(actor.userId, { workspaceId: actor.workspaceId, reason: "member_left" });
 }
 
 export async function transferOwnership(actor: Actor, targetUserId: string) {

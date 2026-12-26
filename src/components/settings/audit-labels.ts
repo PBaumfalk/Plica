@@ -35,6 +35,15 @@ export const AUDIT_LABELS: Record<string, string> = {
   "form.deleted": "Formular gelöscht",
   "form.settings_changed": "Veröffentlichungseinstellungen geändert",
   "form.version_restored": "Version als Entwurf wiederhergestellt",
+  "mcp.consent_given": "KI-Assistent zugelassen",
+  "mcp.consent_denied": "KI-Assistent abgelehnt",
+  "mcp.grant_created": "KI-Assistent verbunden",
+  "mcp.grant_revoked": "Verbindung eines KI-Assistenten getrennt",
+  "mcp.submission_updated": "Antwort über KI-Assistent geändert",
+  "mcp.note_added": "Notiz über KI-Assistent hinzugefügt",
+  "mcp.file_downloaded": "Datei über KI-Assistent abgerufen",
+  "mcp.form_created": "Formular-Entwurf über KI-Assistent angelegt",
+  "mcp.form_draft_updated": "Formular-Entwurf über KI-Assistent geändert",
 };
 
 export const ROLE_NAMES: Record<string, string> = { owner: "Inhaber", admin: "Administrator", editor: "Bearbeiter", reviewer: "Prüfer", viewer: "Leser" };
@@ -58,5 +67,6 @@ export function auditDetail(action: string, meta: Record<string, unknown>): stri
   if (meta.mfa === true) parts.push("mit Zwei-Faktor");
   if (meta.sso === true || meta.via === "sso") parts.push("über SSO");
   if (meta.via === "invitation") parts.push("über Einladung");
+  if (action.startsWith("mcp.") && typeof meta.client === "string") parts.push(meta.client);
   return parts.filter(Boolean).join(" · ");
 }

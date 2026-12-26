@@ -20,6 +20,14 @@ export function rateLimit(key: string, limit: number, windowMs: number): { ok: b
   return { ok: b.count <= limit, retryAfter: Math.ceil((b.reset - now) / 1000) };
 }
 
+/** Ist der Zähler schon erschöpft? Zählt nicht mit (z. B. vor einer Datenbankabfrage). */
+export function rateLimited(key: string, limit: number): { limited: boolean; retryAfter: number } {
+  const b = buckets.get(key);
+  const now = Date.now();
+  if (!b || b.reset < now) return { limited: false, retryAfter: 0 };
+  return { limited: b.count >= limit, retryAfter: Math.ceil((b.reset - now) / 1000) };
+}
+
 type Fail = { n: number; until: number; last: number };
 const fails = new Map<string, Fail>();
 

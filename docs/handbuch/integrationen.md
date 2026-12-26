@@ -5,6 +5,8 @@ PLICA bietet zwei Wege, andere Systeme anzubinden:
 - **REST-API** (abrufen): Ein anderes System fragt Formulare und Antworten ab, lädt PDFs und Dateien und kann Status und Tags setzen.
 - **Webhooks** (zustellen): PLICA meldet ein Ereignis sofort per signiertem `POST` an ein anderes System.
 
+Für KI-Assistenten wie Claude gibt es zusätzlich einen MCP-Server mit eigener Anmeldung: [13 · KI-Assistenten anbinden](13-ki-assistenten-mcp.md). API-Schlüssel funktionieren dort ebenfalls.
+
 Beide arbeiten immer innerhalb **eines** Workspace. Typisch ist die Kombination: Ein Webhook meldet „Mandat freigegeben“, der Empfänger holt sich über die API das PDF und meldet den Status zurück.
 
 ## REST-API
