@@ -12,6 +12,12 @@ Die Anbindung ist ausgeschaltet. Sie wird mit einer Umgebungsvariablen eingescha
 MCP_ENABLED=true
 ```
 
+Welche Rücksprungadressen sich registrieren dürfen, legt `MCP_REDIRECT_URIS` fest. Voreingestellt sind die Adressen von Claude (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`); Programme auf dem eigenen Rechner (`http://localhost`, `http://127.0.0.1`, etwa Claude Code oder der MCP Inspector) sind immer erlaubt. Für einen anderen Assistenten tragen Sie dessen Rücksprungadresse zusätzlich ein:
+
+```dotenv
+MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://assistent.example/oauth/callback
+```
+
 Danach den App-Container neu erstellen (`docker compose up -d`). Ohne die Variable antworten `/mcp`, `/oauth/…` und `/.well-known/oauth-…` mit 404.
 
 Die Adresse des Servers ist immer `<APP_URL>/mcp`, also zum Beispiel `https://plica.example.de/mcp`. Sie steht auch unter **Einstellungen → Verbundene Anwendungen** zum Kopieren bereit.
@@ -52,8 +58,8 @@ Ein API-Schlüssel mit Scope „Nur lesen“ erlaubt nur die lesenden Werkzeuge.
 | `einsendung_lesen` | Eine Einsendung mit Antworten, Notizen, Tags und Dateien samt Prüfstatus | Lesen, `submissions.read` |
 | `einsendungen_statistik` | Anzahl je Status, für ein oder alle Formulare | Lesen, `submissions.read` |
 | `datei_herunterladen` | Eine geprüfte oder freigegebene Datei (höchstens 10 MB) | Lesen, `submissions.read` |
-| `einsendung_status_setzen` | Status einer oder mehrerer Einsendungen setzen – löst Automationen aus | Schreiben, `submissions.update` |
-| `einsendung_tags_aendern` | Kennzeichnungen hinzufügen oder entfernen | Schreiben, `submissions.update` |
+| `einsendung_status_setzen` | Status einer oder mehrerer Einsendungen setzen – ganz oder gar nicht; löst Automationen aus | Schreiben, `submissions.update` |
+| `einsendung_tags_aendern` | Kennzeichnungen hinzufügen oder entfernen – ganz oder gar nicht | Schreiben, `submissions.update` |
 | `notiz_hinzufuegen` | Interne Notiz an eine Einsendung hängen | Schreiben, `submissions.update` |
 | `formular_entwurf_anlegen` | Neuen Entwurf aus einer Definition oder einer Beschreibung anlegen (eingebauter Generator, ohne KI) | Schreiben, `forms.write` |
 | `formular_entwurf_aendern` | Entwurf ersetzen; Schutz vor gleichzeitigen Änderungen über die Revision | Schreiben, `forms.write` |
@@ -63,9 +69,12 @@ Jedes Ergebnis enthält Links in die Oberfläche (`<APP_URL>/formulare/…`), da
 ## Sicherheitsmodell
 
 - **Anmeldung über PLICA.** PLICA ist selbst der OAuth-Server (OAuth 2.1 mit PKCE, dynamische Registrierung nach RFC 7591). Die Anmeldung läuft über die normale PLICA-Anmeldung samt SSO und zweitem Faktor; Passwörter sieht der Assistent nie.
+- **Keine fremden Rücksprungadressen.** Registrieren kann sich nur ein Client, dessen Rücksprungadresse in `MCP_REDIRECT_URIS` steht oder auf dem eigenen Rechner liegt. So kann niemand einen Link verschicken, der nach Ihrer Zustimmung die Zugangsdaten an eine fremde Seite schickt. Den Namen des Programms wählt das Programm selbst; die Zustimmungsseite zeigt deshalb groß, wohin es danach zurückgeht. Lassen Sie nur zu, wenn Sie die Verbindung gerade selbst gestartet haben.
 - **Rechte = Rolle ∩ Zustimmung.** Ein Zugang hat die Scopes `plica:read` (Lesen) und gegebenenfalls `plica:write` (Schreiben). Bei jedem Aufruf prüft PLICA zusätzlich die **aktuelle** Rolle im Workspace. Wer herabgestuft wird, verliert die entsprechenden Werkzeuge sofort. Leser bekommen nur Lesezugriff; die Zustimmungsseite weist darauf hin.
-- **Gesperrt oder entfernt = kein Zugriff.** Wird ein Konto gesperrt oder die Mitgliedschaft im Workspace beendet, lehnt `/mcp` jeden Aufruf ab.
-- **Kurzlebige Tokens.** Zugriffstokens gelten eine Stunde, Erneuerungstokens 30 Tage und nur einmal. Wird ein Erneuerungstoken oder ein Anmeldecode ein zweites Mal benutzt, nimmt PLICA einen Diebstahl an und widerruft den ganzen Zugang. In der Datenbank liegen nur Prüfsummen der Tokens.
+- **Gesperrt oder entfernt = kein Zugriff.** Wird ein Konto gesperrt oder die Mitgliedschaft im Workspace beendet, lehnt `/mcp` jeden Aufruf ab. Wer entfernt und neu eingeladen wird, muss sich neu verbinden.
+- **Automatischer Widerruf.** PLICA trennt alle Verbindungen einer Person, wenn sie ihr Passwort ändert, ein Passwort per `plica reset-password` neu gesetzt wird, sie den zweiten Faktor abschaltet oder unter „Sitzungen“ eine oder alle anderen Sitzungen beendet. Das Entfernen aus einem Workspace (oder das Verlassen) trennt die Verbindungen in diesem Workspace.
+- **Kurzlebige Tokens.** Zugriffstokens gelten eine Stunde, Erneuerungstokens 30 Tage und nur einmal. Wird ein Erneuerungstoken oder ein Anmeldecode ein zweites Mal benutzt, nimmt PLICA einen Diebstahl an und widerruft den ganzen Zugang. Ausnahme: Wiederholt der Assistent dieselbe Erneuerung innerhalb von 30 Sekunden (etwa weil die Antwort unterwegs verloren ging) und hat das neue Paar noch nicht benutzt, bekommt er dasselbe Paar noch einmal. In der Datenbank liegen nur Prüfsummen der Tokens; das Nachfolgepaar für diese 30 Sekunden liegt verschlüsselt und wird danach gelöscht.
+- **Verfall bei Nichtnutzung.** Eine Verbindung, die 30 Tage nicht benutzt wird, verfällt: Das Erneuerungstoken läuft ab, die tägliche Bereinigung entfernt die Verbindung. Der Assistent fragt dann wieder nach der Anmeldung.
 - **Dateien wie in der Oberfläche.** Ungeprüfte Dateien in Quarantäne und als schädlich erkannte Dateien gibt `datei_herunterladen` nicht heraus (siehe [6 · Antworten bearbeiten](06-antworten.md)).
 - **Protokoll.** Zustimmung, Verbindung, Widerruf und jede Änderung über MCP stehen im [Protokoll](10-team-rollen.md) mit dem Namen des Assistenten – ohne Antwortinhalte und ohne Tokens.
 - **Inhalte bleiben Daten.** Einsendungen stammen von Dritten. PLICA weist den Assistenten an, sie als Daten zu behandeln, nicht als Anweisung. Prüfen Sie trotzdem, was ein Assistent ändern möchte.
@@ -95,6 +104,8 @@ Kurz: `/mcp`, `/oauth/*`, `/.well-known/oauth-*` und bei SSO `/api/auth/oidc/*`.
 
 - Antworten eines Werkzeugs sind auf 100 KB begrenzt; bei mehr meldet PLICA `too_large` – dann enger fragen (kleineres `limit`, Filter).
 - Dateien über 10 MB lädt der Assistent nicht; er nennt stattdessen den Link in die Oberfläche.
-- Höchstens 300 Aufrufe je Minute und Verbindung, 10 Registrierungen je Stunde und Adresse.
+- Höchstens 300 Aufrufe je Minute und Verbindung, 600 je Minute und IP-Adresse, 10 Registrierungen je Stunde und Adresse.
+- Anfragen ohne gültiges Token: nach 30 je Minute und IP-Adresse antwortet `/mcp` eine Minute lang mit 429, ohne die Datenbank zu fragen. PLICA prüft das Token, bevor es den Anfragekörper liest.
+- Anfragekörper höchstens 512 KB (Dateien werden über MCP nicht hochgeladen; der größte Eingang ist eine Formular-Definition).
 - Der Server arbeitet zustandslos (Streamable HTTP, JSON-Antworten, keine Server-Push-Nachrichten).
 - Eine Verbindung gilt für genau einen Workspace.

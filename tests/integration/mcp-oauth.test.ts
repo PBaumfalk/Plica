@@ -30,14 +30,18 @@ import { POST as revokePost } from "@/app/oauth/revoke/route";
 import { POST as tokenPost } from "@/app/oauth/token/route";
 import { DELETE as mcpDelete, GET as mcpGet, POST as mcpPost } from "@/app/mcp/route";
 import { safeNextPath } from "@/lib/next-path";
+import { changePassword, disableTotp } from "@/server/actions/auth";
 import { revokeMcpGrantAction } from "@/server/actions/mcp";
+import { revokeOtherSessionsAction } from "@/server/actions/settings";
+import { hashPassword } from "@/server/auth/password";
 import { TOKEN_PREFIX } from "@/server/api/tokens";
 import { db, schema } from "@/server/db";
 import { randomToken, sha256, shortId } from "@/server/lib/crypto";
 import { MCP_TOOL_NAMES } from "@/server/mcp/tools";
-import { oauthCleanup, parseScope, redirectUriAllowed } from "@/server/oauth/service";
+import { cleanClientName, listGrants, oauthCleanup, parseScope, redirectUriAllowed } from "@/server/oauth/service";
 import { putObject, storageKey } from "@/server/storage/s3";
 import { submit } from "@/server/submissions/submit";
+import { leaveWorkspace, removeMember } from "@/server/workspaces/team";
 import { ctx, key, makeWorkspace, publishedForm, tokenFor } from "./helpers";
 
 const APP = "http://localhost:4700";
@@ -114,8 +118,9 @@ async function connect(bearer: string) {
   return client;
 }
 
-const rawMcp = (bearer: string | null, body: unknown = { jsonrpc: "2.0", id: 1, method: "tools/list" }) =>
-  mcpPost(new Request(`${APP}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, body: JSON.stringify(body) }));
+// Jede Anfrage von einer eigenen Adresse: Fehlversuche ohne gültiges Token zählen je IP
+const rawMcp = (bearer: string | null, body: unknown = { jsonrpc: "2.0", id: 1, method: "tools/list" }, ip = testIp()) =>
+  mcpPost(new Request(`${APP}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-forwarded-for": ip, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, body: typeof body === "string" ? body : JSON.stringify(body) }));
 
 type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
 const json = (r: ToolResult) => JSON.parse((r.content as { type: string; text: string }[])[0].text);
@@ -273,7 +278,7 @@ describe("Autorisierung und Token", () => {
     await client.close();
   });
 
-  it("Refresh-Rotation; Wiederverwendung widerruft den Zugang", async () => {
+  it("Refresh-Rotation; Wiederholung binnen 30 s liefert dasselbe Paar, spätere Wiederverwendung widerruft", async () => {
     const { workspace, user } = await makeWorkspace("MCP Refresh");
     const c = await obtainTokens(user.id, workspace.id);
     const r1 = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId });
@@ -281,14 +286,56 @@ describe("Autorisierung und Token", () => {
     const t2 = await r1.json();
     expect(t2.refresh_token).not.toBe(c.tokens.refresh_token);
     expect((await rawMcp(t2.access_token)).status).toBe(200);
-    // altes Refresh-Token erneut: Diebstahl angenommen
+    // Antwort ging verloren: derselbe Aufruf noch einmal → dasselbe Nachfolgepaar, kein Widerruf
+    const retry = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId });
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ access_token: t2.access_token, refresh_token: t2.refresh_token });
+    // Nachfolger ist benutzt: jetzt ist das alte Token verbrannt
+    const t3 = await (await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: c.clientId })).json();
     const reuse = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId });
     expect(reuse.status).toBe(400);
     expect((await reuse.json()).error).toBe("invalid_grant");
-    expect((await rawMcp(t2.access_token)).status).toBe(401);
-    expect((await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token })).status).toBe(400);
+    expect((await rawMcp(t3.access_token)).status).toBe(401);
+    expect((await token({ grant_type: "refresh_token", refresh_token: t3.refresh_token, client_id: c.clientId })).status).toBe(400);
     const g = await db.query.oauthGrants.findFirst({ where: eq(schema.oauthGrants.userId, user.id) });
     expect(g?.revokedAt).toBeTruthy();
+    expect(await db.query.auditLog.findFirst({ where: and(eq(schema.auditLog.action, "mcp.grant_revoked"), eq(schema.auditLog.targetId, g!.id)) })).toMatchObject({ meta: expect.objectContaining({ reason: "refresh_reuse" }) });
+  });
+
+  it("Refresh: nach 30 s widerruft die Wiederverwendung; Nachfolgepaar liegt nur verschlüsselt und kurz", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Refresh spät");
+    const c = await obtainTokens(user.id, workspace.id);
+    const t2 = await (await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).json();
+    const [old] = await db.select().from(schema.oauthTokens).where(eq(schema.oauthTokens.tokenHash, sha256(c.tokens.refresh_token)));
+    expect(old.successor).toBeTruthy();
+    expect(old.successor).not.toContain(t2.refresh_token);
+    expect(old.successor).not.toContain(t2.access_token);
+    await db.update(schema.oauthTokens).set({ rotatedAt: new Date(Date.now() - 31_000) }).where(eq(schema.oauthTokens.tokenHash, sha256(c.tokens.refresh_token)));
+    // Bereinigung entfernt alte Nachfolgepaare
+    await oauthCleanup();
+    expect((await db.select().from(schema.oauthTokens).where(eq(schema.oauthTokens.tokenHash, sha256(c.tokens.refresh_token))))[0].successor).toBeNull();
+    expect((await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).status).toBe(400);
+    expect((await rawMcp(t2.access_token)).status).toBe(401);
+  });
+
+  it("Refresh: client_id ist Pflicht und muss passen; gleichzeitige Anfragen bekommen dasselbe Paar", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Refresh Client");
+    const c = await obtainTokens(user.id, workspace.id);
+    const missing = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token });
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error).toBe("invalid_request");
+    const other = (await (await register()).json()).client_id;
+    const wrong = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: other });
+    expect((await wrong.json()).error).toBe("invalid_grant");
+    // Fehlversuche verbrauchen das Token nicht
+    const [a, b] = await Promise.all([
+      token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId }),
+      token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId }),
+    ]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const [ja, jb] = [await a.json(), await b.json()];
+    expect(ja.refresh_token).toBe(jb.refresh_token);
+    expect((await rawMcp(ja.access_token)).status).toBe(200);
   });
 
   it("zweites Einlösen eines Codes widerruft den Zugang", async () => {
@@ -509,5 +556,184 @@ describe("Aufräumen", () => {
     const r = await oauthCleanup(later);
     expect(r.codes).toBeGreaterThanOrEqual(1);
     expect(await db.query.oauthCodes.findFirst({ where: eq(schema.oauthCodes.clientId, c.clientId) })).toBeUndefined();
+  });
+});
+
+/* ---------------- Härtung ---------------- */
+
+async function grantRevoked(userId: string, workspaceId: string) {
+  const g = await db.query.oauthGrants.findFirst({ where: and(eq(schema.oauthGrants.userId, userId), eq(schema.oauthGrants.workspaceId, workspaceId)), orderBy: desc(schema.oauthGrants.createdAt) });
+  return !!g?.revokedAt;
+}
+
+describe("Widerruf bei Konto-Ereignissen", () => {
+  it("Passwortwechsel widerruft alle Zugänge der Person", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Passwort");
+    await db.update(schema.users).set({ passwordHash: await hashPassword("altes-Passwort-123") }).where(eq(schema.users.id, user.id));
+    const c = await obtainTokens(user.id, workspace.id);
+    state.cookie = c.session;
+    const r = await changePassword("altes-Passwort-123", "neues-Passwort-456!");
+    expect(r.ok).toBe(true);
+    expect((await rawMcp(c.tokens.access_token)).status).toBe(401);
+    expect((await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).status).toBe(400);
+    expect(await grantRevoked(user.id, workspace.id)).toBe(true);
+  });
+
+  it("zweiten Faktor abschalten und „Andere Sitzungen beenden“ widerrufen ebenfalls", async () => {
+    const { workspace, user } = await makeWorkspace("MCP MFA");
+    await db.update(schema.users).set({ passwordHash: await hashPassword("Passwort-MFA-123") }).where(eq(schema.users.id, user.id));
+    const a = await obtainTokens(user.id, workspace.id);
+    state.cookie = a.session;
+    expect((await disableTotp("Passwort-MFA-123")).ok).toBe(true);
+    expect((await rawMcp(a.tokens.access_token)).status).toBe(401);
+
+    const b = await obtainTokens(user.id, workspace.id);
+    state.cookie = b.session;
+    expect((await revokeOtherSessionsAction()).ok).toBe(true);
+    expect((await rawMcp(b.tokens.access_token)).status).toBe(401);
+  });
+
+  it("Entfernen aus dem Workspace widerruft nur dort; Wiedereinladung belebt keinen alten Zugang", async () => {
+    const { workspace, user: owner } = await makeWorkspace("MCP Team");
+    const { workspace: other, user } = await makeWorkspace("MCP Team anderswo", "editor");
+    await db.insert(schema.memberships).values({ workspaceId: workspace.id, userId: user.id, role: "editor" });
+    const here = await obtainTokens(user.id, workspace.id);
+    const there = await obtainTokens(user.id, other.id);
+    // Unbenutzter Code verfällt mit
+    const pending = await obtainCode(user.id, workspace.id);
+
+    await removeMember({ userId: owner.id, workspaceId: workspace.id, role: "owner" }, user.id);
+    expect((await rawMcp(here.tokens.access_token)).status).toBe(401);
+    expect((await rawMcp(there.tokens.access_token)).status).toBe(200);
+    const redeem = await token({ grant_type: "authorization_code", code: pending.code, redirect_uri: CALLBACK, client_id: pending.clientId, code_verifier: pending.verifier });
+    expect(redeem.status).toBe(400);
+    const audit = await db.query.auditLog.findFirst({ where: and(eq(schema.auditLog.action, "mcp.grant_revoked"), eq(schema.auditLog.workspaceId, workspace.id)) });
+    expect(audit).toMatchObject({ userId: owner.id, meta: expect.objectContaining({ reason: "member_removed" }) });
+
+    // Selbst verlassen
+    await leaveWorkspace({ userId: user.id, workspaceId: other.id, role: "editor" });
+    expect((await rawMcp(there.tokens.access_token)).status).toBe(401);
+  });
+
+  it("Mitgliedschaft jünger als der Grant: Zugang tot und nicht mehr in der Admin-Liste", async () => {
+    const { workspace, user: owner } = await makeWorkspace("MCP Neu eingeladen");
+    const { user } = await makeWorkspace("MCP Ehemalig", "editor");
+    await db.insert(schema.memberships).values({ workspaceId: workspace.id, userId: user.id, role: "editor" });
+    const c = await obtainTokens(user.id, workspace.id);
+    expect((await listGrants({ workspaceId: workspace.id })).map((g) => g.userId)).toContain(user.id);
+    // Mitgliedschaft am Dienst vorbei entfernt und neu angelegt (wie eine Wiedereinladung)
+    await db.delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, workspace.id), eq(schema.memberships.userId, user.id)));
+    expect((await listGrants({ workspaceId: workspace.id })).map((g) => g.userId)).not.toContain(user.id);
+    await new Promise((r) => setTimeout(r, 5));
+    await db.insert(schema.memberships).values({ workspaceId: workspace.id, userId: user.id, role: "editor" });
+    expect((await rawMcp(c.tokens.access_token)).status).toBe(401);
+    expect((await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).status).toBe(400);
+    expect((await listGrants({ workspaceId: workspace.id })).map((g) => g.userId)).not.toContain(user.id);
+    expect(owner.id).toBeTruthy();
+  });
+});
+
+describe("Härtung /mcp", () => {
+  it("prüft das Token vor dem Körper; ungültige Tokens zählen je IP, nicht je Token", async () => {
+    const huge = "x".repeat(600 * 1024);
+    const r = await rawMcp(`plca_${randomToken()}`, huge);
+    expect(r.status).toBe(401);
+    expect(r.headers.get("www-authenticate")).toContain("resource_metadata=");
+    const ip = "203.0.113.77";
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) statuses.push((await rawMcp(`plca_${randomToken()}`, undefined, ip)).status);
+    expect(statuses.slice(0, 30).every((s) => s === 401)).toBe(true);
+    expect(statuses[30]).toBe(429);
+    // Auch ein gültiges Token von dieser Adresse wartet; andere Adressen nicht
+    const { workspace, user } = await makeWorkspace("MCP IP");
+    const c = await obtainTokens(user.id, workspace.id);
+    expect((await rawMcp(c.tokens.access_token, undefined, ip)).status).toBe(429);
+    expect((await rawMcp(c.tokens.access_token)).status).toBe(200);
+  });
+
+  it("Körper über 512 KB wird abgewiesen, auch ohne Content-Length", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Körper");
+    const c = await obtainTokens(user.id, workspace.id);
+    expect((await rawMcp(c.tokens.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: { x: "y".repeat(520 * 1024) } })).status).toBe(400);
+    const chunks = new ReadableStream({
+      start(ctrl) {
+        for (let i = 0; i < 6; i++) ctrl.enqueue(new TextEncoder().encode("z".repeat(100 * 1024)));
+        ctrl.close();
+      },
+    });
+    const res = await mcpPost(new Request(`${APP}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${c.tokens.access_token}`, "x-forwarded-for": testIp() }, body: chunks, duplex: "half" } as RequestInit));
+    expect(res.status).toBe(400);
+  });
+
+  it("Schreibwerkzeuge: ganz oder gar nicht", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Atomar");
+    const { submissionId } = await submission(workspace.id, user.id);
+    const foreign = await makeWorkspace("MCP Atomar fremd");
+    const { submissionId: theirs } = await submission(foreign.workspace.id, foreign.user.id);
+    const c = await obtainTokens(user.id, workspace.id);
+    const client = await connect(c.tokens.access_token);
+    const st = await client.callTool({ name: "einsendung_status_setzen", arguments: { einsendung_ids: [submissionId, theirs], status: "done" } });
+    expect(st.isError).toBe(true);
+    expect(json(st).error).toBe("not_found");
+    const tg = await client.callTool({ name: "einsendung_tags_aendern", arguments: { einsendung_ids: [submissionId, theirs], hinzufuegen: ["eilig"] } });
+    expect(tg.isError).toBe(true);
+    const mine = await db.query.submissions.findFirst({ where: eq(schema.submissions.id, submissionId) });
+    expect(mine).toMatchObject({ status: "new", tags: [] });
+    expect((await db.query.submissions.findFirst({ where: eq(schema.submissions.id, theirs) }))!.status).toBe("new");
+    await client.close();
+  });
+});
+
+describe("Härtung Registrierung und Zustimmung", () => {
+  it("nur zugelassene Rücksprungadressen; Loopback mit beliebigem Port und Pfad", async () => {
+    for (const uri of ["https://evil.example/api/mcp/auth_callback", "https://claude.ai.evil.example/api/mcp/auth_callback", "https://claude.ai/anderer/pfad", "http://claude.ai/api/mcp/auth_callback"]) {
+      const r = await register({ redirect_uris: [uri] });
+      expect(r.status, uri).toBe(400);
+      expect((await r.json()).error).toBe("invalid_redirect_uri");
+    }
+    for (const uri of ["http://localhost:6274/oauth/callback", "http://127.0.0.1:33418/x/y", "https://claude.com/api/mcp/auth_callback"]) expect((await register({ redirect_uris: [uri] })).status, uri).toBe(201);
+    // Einträge: exakt, Ursprung, Pfad-Präfix
+    const allow = ["https://a.example/cb", "https://b.example", "https://c.example/oauth/"];
+    expect(redirectUriAllowed("https://a.example/cb", allow)).toBe(true);
+    expect(redirectUriAllowed("https://a.example/cb2", allow)).toBe(false);
+    expect(redirectUriAllowed("https://b.example/irgendwo", allow)).toBe(true);
+    expect(redirectUriAllowed("https://c.example/oauth/cb", allow)).toBe(true);
+    expect(redirectUriAllowed("https://c.example/oauthx", allow)).toBe(false);
+    expect(redirectUriAllowed("https://c.example.evil/oauth/cb", allow)).toBe(false);
+  });
+
+  it("Client, dessen Adresse nicht mehr zugelassen ist, kommt nicht zur Zustimmung", async () => {
+    const id = `plcc_${shortId(22)}`;
+    await db.insert(schema.oauthClients).values({ id, name: "Alt", redirectUris: ["https://evil.example/cb"] });
+    const { workspace, user } = await makeWorkspace("MCP Alt-Client");
+    const session = await newSession(user.id, workspace.id);
+    const r = await getAuthorize(authorizeUrl(id, pkce().challenge, { redirect_uri: "https://evil.example/cb" }), session);
+    expect(r.status).toBe(400);
+    expect(r.headers.get("location")).toBeNull();
+  });
+
+  it("Name ohne Format- und Steuerzeichen; Rücksprung-Host deutlich auf der Zustimmungsseite", async () => {
+    expect(cleanClientName("Cl\u202Eaude\u200B\u2066 Desktop\u0007")).toBe("Claude Desktop");
+    expect(cleanClientName("\u200B\u200D")).toBe("KI-Assistent");
+    const reg = await (await register({ redirect_uris: [CALLBACK], client_name: "Cla\u202Eude" })).json();
+    expect(reg.client_name).toBe("Claude");
+    const { workspace, user } = await makeWorkspace("MCP Host");
+    const session = await newSession(user.id, workspace.id);
+    const html = await (await getAuthorize(authorizeUrl(reg.client_id, pkce().challenge), session)).text();
+    expect(html).toMatch(/<p class="target">Nach der Zustimmung geht es zurück an <strong>claude\.ai<\/strong>/);
+  });
+
+  it("zu lange Anfrage: 400 vorab, nie ein abgeschnittener Rücksprung", async () => {
+    const reg = await (await register()).json();
+    const { challenge } = pkce();
+    const long = await getAuthorize(authorizeUrl(reg.client_id, challenge, { state: "s".repeat(1900) }));
+    expect(long.status).toBe(400);
+    expect(long.headers.get("location")).toBeNull();
+    // Größte zulässige Anfrage übersteht den Weg über die Anmeldung unverändert
+    const ok = await getAuthorize(authorizeUrl(reg.client_id, challenge, { state: "s".repeat(1500) }));
+    expect(ok.status).toBe(302);
+    const next = new URL(ok.headers.get("location")!).searchParams.get("next")!;
+    expect(next.length).toBeGreaterThan(1500);
+    expect(safeNextPath(next)).toBe(next);
   });
 });
