@@ -62,7 +62,7 @@ export function proxy(req: NextRequest) {
   } else if (!isApiLike(path)) res.headers.set("content-security-policy", csp);
   else res.headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
   res.headers.set("x-content-type-options", "nosniff");
-  res.headers.set("referrer-policy", isPublicPath(path) || isConsent(path) ? "no-referrer" : "same-origin");
+  res.headers.set("referrer-policy", isPublicPath(path) ? "no-referrer" : "same-origin");
   res.headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
   res.headers.set("cross-origin-opener-policy", "same-origin");
   if (!isFramable(path)) res.headers.set("x-frame-options", "DENY");

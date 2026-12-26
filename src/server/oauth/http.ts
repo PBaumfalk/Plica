@@ -89,7 +89,9 @@ export function htmlPage(status: number, body: string, csp = CONSENT_CSP): Respo
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": csp,
       "x-frame-options": "DENY",
-      "referrer-policy": "no-referrer",
+      // Nicht „no-referrer“: Chrome schickt dann beim Absenden „Origin: null“, die Origin-Prüfung schlüge fehl.
+      // „same-origin“ gibt die Adresse nur an PLICA selbst weiter, nie an den Client.
+      "referrer-policy": "same-origin",
       ...NO_STORE,
     },
   });
@@ -100,7 +102,7 @@ const page = (title: string, body: string) => `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <meta name="robots" content="noindex">
 <title>${esc(title)} – PLICA</title>
 <link rel="stylesheet" href="/oauth/consent.css">

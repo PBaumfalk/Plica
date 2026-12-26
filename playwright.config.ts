@@ -5,10 +5,12 @@
  *
  *   pnpm test:e2e            alle Projekte
  *   pnpm test:e2e --project=desktop
+ *   E2E_PORT=4712 pnpm test:e2e   anderer Port
  */
 import { defineConfig, devices } from "@playwright/test";
 
-const PORT = 4711;
+// E2E_PORT: anderer Port, falls 4711 schon belegt ist
+const PORT = Number(process.env.E2E_PORT ?? 4711);
 export const E2E_ENV = {
   DATABASE_URL: "postgres://plica:plica-dev-only@127.0.0.1:4732/plica_e2e",
   APP_URL: `http://localhost:${PORT}`,
@@ -23,6 +25,7 @@ export const E2E_ENV = {
   MAIL_FROM: "PLICA E2E <e2e@plica.test>",
   SETUP_CODE: "1111-2222-3333",
   PLICA_DIST_DIR: ".next-e2e",
+  MCP_ENABLED: "true",
 };
 
 export default defineConfig({
