@@ -29,7 +29,7 @@ RUN mkdir -p public && pnpm exec next build && node scripts/build-node.mjs \
 
 # ---------- Laufzeit ----------
 FROM ${NODE_IMAGE} AS runtime
-ARG PLICA_VERSION=0.1.0
+ARG PLICA_VERSION=0.2.0
 LABEL org.opencontainers.image.title="PLICA" \
       org.opencontainers.image.description="Selbst gehostete Formularplattform" \
       org.opencontainers.image.version="${PLICA_VERSION}" \

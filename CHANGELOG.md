@@ -6,6 +6,8 @@ Alle nennenswerten Änderungen an PLICA stehen in dieser Datei. Das Format folgt
 
 ## [Unveröffentlicht]
 
+## [0.2.0] – 2026-12-26
+
 ### Neu
 
 - **KI-Assistenten anbinden (MCP):** PLICA arbeitet auf Wunsch als MCP-Server unter `<APP_URL>/mcp`, etwa für Claude als benutzerdefinierten Connector oder für Claude Code. Eingeschaltet wird die Anbindung mit `MCP_ENABLED=true`; ohne die Variable liefern alle zugehörigen Pfade 404. Handbuch: [Kapitel 13](docs/handbuch/13-ki-assistenten-mcp.md).
@@ -25,3 +27,6 @@ Alle nennenswerten Änderungen an PLICA stehen in dieser Datei. Das Format folgt
 
 - Status- und Kennzeichnungsänderungen für mehrere Antworten gelten jetzt ganz oder gar nicht (eine Transaktion); eine Notiz und ihr Verlaufseintrag werden gemeinsam gespeichert.
 - Formular- und JSON-Körper der OAuth-Endpunkte werden gestreamt begrenzt gelesen.
+
+[Unveröffentlicht]: https://github.com/PBaumfalk/Plica/commits/main
+[0.2.0]: https://github.com/PBaumfalk/Plica/tags
