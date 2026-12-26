@@ -88,7 +88,7 @@ function hiddenFields(html: string): Record<string, string> {
 const postAuthorize = (fields: Record<string, string>, session: string, origin = APP) =>
   authorizePost(new Request(`${APP}/oauth/authorize`, { method: "POST", headers: { cookie: `plica_session=${session}`, origin, "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": testIp() }, body: new URLSearchParams(fields).toString() }));
 
-const token = (params: Record<string, string>) => tokenPost(new Request(`${APP}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params).toString() }));
+const token = (params: Record<string, string>) => tokenPost(new Request(`${APP}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": testIp() }, body: new URLSearchParams(params).toString() }));
 
 /** Vollständiger Ablauf bis zum Code. */
 async function obtainCode(userId: string, workspaceId: string, extra: Record<string, string> = {}) {
@@ -845,5 +845,49 @@ describe("Prüfrunde 2", () => {
     expect(st.description).toMatch(/Bestätigung/);
     expect(client.getInstructions()).toMatch(/E-Mails und Webhooks/);
     await client.close();
+  });
+});
+
+/* ---------------- Dritte Prüfrunde ---------------- */
+
+const within = <T>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`nicht fertig nach ${ms} ms (Verbindungspool blockiert?)`)), ms))]);
+
+describe("Prüfrunde 3", () => {
+  it("H1: mehr parallele Code-Einlösungen als der Pool Verbindungen hat, ohne Blockade", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Pool Codes");
+    const codes = [];
+    for (let i = 0; i < 14; i++) codes.push(await obtainCode(user.id, workspace.id));
+    const res = await within(
+      20_000,
+      Promise.all(codes.map((c) => token({ grant_type: "authorization_code", code: c.code, redirect_uri: CALLBACK, client_id: c.clientId, code_verifier: c.verifier }))),
+    );
+    expect(res.map((r) => r.status)).toEqual(codes.map(() => 200));
+    await within(5_000, db.execute(sql`select 1`));
+    // Netz: hängende Transaktionen beendet Postgres nach 60 s
+    expect(JSON.stringify(await db.execute(sql`show idle_in_transaction_session_timeout`))).toContain("1min");
+  }, 60_000);
+
+  it("H1: mehr parallele Erneuerungen als der Pool Verbindungen hat, ohne Blockade", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Pool Refresh");
+    const all = [];
+    for (let i = 0; i < 14; i++) all.push(await obtainTokens(user.id, workspace.id));
+    // Je Zugang zweimal dasselbe Token: Rotation und Wiederholfenster gleichzeitig
+    const res = await within(
+      20_000,
+      Promise.all(all.flatMap((c) => [0, 1].map(() => token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })))),
+    );
+    expect(res.every((r) => r.status === 200)).toBe(true);
+    await within(5_000, db.execute(sql`select 1`));
+  }, 60_000);
+
+  it("N1: auch formal gültige, aber falsche Tokens werden ab 300 Fehlversuchen je IP ohne Datenbank abgewiesen", async () => {
+    const ip = "203.0.113.99";
+    let last = 0;
+    for (let i = 0; i < 301; i++) last = (await rawMcp(`plca_${randomToken()}`, undefined, ip)).status;
+    expect(last).toBe(429);
+    const { workspace, user } = await makeWorkspace("MCP IP hart");
+    const c = await obtainTokens(user.id, workspace.id);
+    expect((await rawMcp(c.tokens.access_token, undefined, ip)).status).toBe(429);
+    expect((await rawMcp(c.tokens.access_token)).status).toBe(200);
   });
 });

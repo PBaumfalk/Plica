@@ -108,7 +108,7 @@ Kurz: `/mcp`, `/oauth/*`, `/.well-known/oauth-*` und bei SSO `/api/auth/oidc/*`.
 - Antworten eines Werkzeugs sind auf 100 KB begrenzt; bei mehr meldet PLICA `too_large` – dann enger fragen (kleineres `limit`, Filter).
 - Dateien über 10 MB lädt der Assistent nicht; er nennt stattdessen den Link in die Oberfläche.
 - Höchstens 300 Aufrufe je Minute und Verbindung, 10 Registrierungen je Stunde und Adresse.
-- Ungültige Tokens zählen je IP-Adresse: Nach 30 je Minute antwortet `/mcp` für ungültige Tokens eine Minute lang mit 429. Anfragen mit gültigem Token kommen weiter durch, denn Assistenten wie Claude teilen sich wenige ausgehende Adressen. Anfragen ganz ohne Token (der erste Schritt jeder Verbindung) bekommen immer 401 mit dem Hinweis auf die Anmeldung. PLICA prüft das Token, bevor es den Anfragekörper liest.
+- Ungültige Tokens zählen je IP-Adresse: Nach 30 je Minute antwortet `/mcp` für ungültige Tokens eine Minute lang mit 429. Anfragen mit gültigem Token kommen weiter durch, denn Assistenten wie Claude teilen sich wenige ausgehende Adressen. Erst ab 300 Fehlversuchen je Minute und Adresse weist PLICA eine Minute lang alle Tokens von dort ab, ohne die Datenbank zu fragen. Anfragen ganz ohne Token (der erste Schritt jeder Verbindung) bekommen immer 401 mit dem Hinweis auf die Anmeldung. PLICA prüft das Token, bevor es den Anfragekörper liest.
 - Eine JSON-RPC-Nachricht je Anfrage: Sammelanfragen (Batches, seit MCP 2025-06-18 nicht mehr Teil des Protokolls) lehnt PLICA mit 400 ab. Antworten sind auf 16 MB begrenzt.
 - Anfragekörper höchstens 512 KB (Dateien werden über MCP nicht hochgeladen; der größte Eingang ist eine Formular-Definition).
 - Der Server arbeitet zustandslos (Streamable HTTP, JSON-Antworten, keine Server-Push-Nachrichten).

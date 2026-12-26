@@ -21,6 +21,8 @@ import { ACCESS_PREFIX, principalForAccessToken, type McpPrincipal } from "@/ser
 const MCP_BODY_LIMIT = 512 * 1024;
 /** Fehlversuche ohne gültiges Token je IP und Minute. Anfragen mit gültigem Token zählen nicht (geteilte Egress-IPs). */
 const MCP_FAIL_LIMIT = 30;
+/** Ab so vielen Fehlversuchen je IP und Minute: 429 auch für formal gültige Tokens, ohne Datenbankabfrage. */
+const MCP_FAIL_HARD_LIMIT = 300;
 /** Größte Antwort: eine Datei bis 10 MB als Base64 plus JSON-Hülle. */
 const MCP_RESPONSE_LIMIT = 16 * 1024 * 1024;
 
@@ -64,7 +66,7 @@ export async function POST(req: Request) {
   // Ohne Token: 401 mit Hinweis auf die Anmeldung, ohne Datenbank und ohne Zählung – so beginnt
   // jede Verbindung, auch viele gleichzeitig über die geteilten Adressen eines Assistenten
   if (!req.headers.get("authorization")) return mcpUnauthorized(false);
-  if (blocked.limited && !plausibleBearer(req)) return tooMany();
+  if (blocked.limited && (!plausibleBearer(req) || rateLimited(failKey, MCP_FAIL_HARD_LIMIT).limited)) return tooMany();
   const p = await principal(req);
   if (p instanceof Response) {
     if (p.status !== 401) return p;

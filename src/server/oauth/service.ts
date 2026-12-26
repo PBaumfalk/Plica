@@ -151,9 +151,10 @@ function withParams(base: string, params: Record<string, string | undefined>): s
   return url.href;
 }
 
-export async function getClient(id: string | undefined) {
+/** In einer Transaktion immer mit `tx` aufrufen: Eine zweite Verbindung aus dem Pool kann blockieren. */
+export async function getClient(id: string | undefined, runner: Tx | typeof db = db) {
   if (!id || !id.startsWith(CLIENT_PREFIX) || id.length > 100) return undefined;
-  return db.query.oauthClients.findFirst({ where: eq(schema.oauthClients.id, id) });
+  return runner.query.oauthClients.findFirst({ where: eq(schema.oauthClients.id, id) });
 }
 
 export async function checkAuthorize(p: AuthorizeParams): Promise<AuthorizeCheck> {
@@ -257,8 +258,8 @@ async function issueTokens(grantId: string, scope: string, tx: Tx | typeof db = 
  * Mit `grantedAt`: Die Mitgliedschaft muss älter sein als der Grant. Wer entfernt und
  * neu eingeladen wurde, belebt so keinen alten Zugang wieder.
  */
-async function currentRole(userId: string, workspaceId: string, grantedAt?: Date): Promise<Role | null> {
-  const [m] = await db
+async function currentRole(userId: string, workspaceId: string, grantedAt?: Date, runner: Tx | typeof db = db): Promise<Role | null> {
+  const [m] = await runner
     .select({ role: schema.memberships.role, disabled: schema.users.disabledAt })
     .from(schema.memberships)
     .innerJoin(schema.users, eq(schema.users.id, schema.memberships.userId))
@@ -309,9 +310,10 @@ export async function exchangeCode(p: { code?: string; redirect_uri?: string; cl
     if (code.clientId !== p.client_id || code.redirectUri !== p.redirect_uri) return err("invalid_grant", "Code gehört zu einem anderen Client.");
     if (!verifyPkce(p.code_verifier!, code.codeChallenge)) return err("invalid_grant", "PKCE-Prüfung fehlgeschlagen.");
     if (p.resource !== undefined && (!resourceAllowed(p.resource) || (code.resource && stripSlash(p.resource) !== code.resource))) return err("invalid_target", "Die Ressource passt nicht zur Autorisierung.");
-    const role = await currentRole(code.userId, code.workspaceId);
+    // Innerhalb der Transaktion nur über `tx`: Bei vollem Pool würde eine zweite Verbindung nie frei
+    const role = await currentRole(code.userId, code.workspaceId, undefined, tx);
     if (!role) return err("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
-    const client = await getClient(code.clientId);
+    const client = await getClient(code.clientId, tx);
     if (!client) return err("invalid_grant", "Client unbekannt.");
     // Rolle kann sich seit der Zustimmung geändert haben
     const scope = scopeString(grantableScopes(scopeSet(code.scope), role));
