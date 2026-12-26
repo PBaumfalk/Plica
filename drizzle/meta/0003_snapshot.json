@@ -1,5 +1,5 @@
 {
-  "id": "95a9351d-7221-42f1-882a-35878645dd57",
+  "id": "2d807a15-7b0f-45de-9a6c-436f9c0697e3",
   "prevId": "c8911df9-8eed-46a1-a312-3ef1fde41364",
   "version": "7",
   "dialect": "postgresql",
@@ -1702,6 +1702,12 @@
         "rotated_at": {
           "name": "rotated_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "successor": {
+          "name": "successor",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

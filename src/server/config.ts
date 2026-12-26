@@ -53,6 +53,12 @@ const Env = z.object({
   LOCAL_LOGIN: z.enum(["visible", "hidden"]).default("visible"),
   /** MCP-Server unter /mcp mit eigenem OAuth (KI-Assistenten wie Claude). Aus: alle zugehörigen Routen liefern 404. */
   MCP_ENABLED: bool.default(false),
+  /**
+   * Erlaubte Rücksprungadressen für die dynamische Registrierung (kommagetrennt):
+   * exakte Adressen oder Präfixe (Ursprung bzw. Pfad mit „/“ am Ende). Loopback
+   * (http://localhost, http://127.0.0.1, beliebiger Port und Pfad) ist immer erlaubt.
+   */
+  MCP_REDIRECT_URIS: z.string().default("https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"),
 });
 
 export interface OidcConfig {
@@ -70,7 +76,20 @@ export interface OidcConfig {
 
 const list = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
 
-export type Config = z.infer<typeof Env> & { secureCookies: boolean; publicUrl: string; oidc: OidcConfig | null };
+export type Config = z.infer<typeof Env> & { secureCookies: boolean; publicUrl: string; oidc: OidcConfig | null; mcpRedirectUris: string[] };
+
+function redirectAllowList(v: string): string[] {
+  return list(v).map((entry) => {
+    let u: URL;
+    try {
+      u = new URL(entry);
+    } catch {
+      throw new Error(`PLICA: MCP_REDIRECT_URIS enthält keine gültige Adresse: ${entry}`);
+    }
+    if (u.protocol !== "https:" || u.hash || u.username || u.password || u.search) throw new Error(`PLICA: MCP_REDIRECT_URIS erlaubt nur https:// ohne Zugangsdaten, Abfrage und Fragment: ${entry}`);
+    return entry;
+  });
+}
 
 let cached: Config | null = null;
 
@@ -100,7 +119,7 @@ export function config(): Config {
       logout: c.OIDC_LOGOUT,
     };
   }
-  cached = { ...c, secureCookies: c.APP_URL.startsWith("https://"), publicUrl: c.PUBLIC_URL ?? c.APP_URL, oidc };
+  cached = { ...c, secureCookies: c.APP_URL.startsWith("https://"), publicUrl: c.PUBLIC_URL ?? c.APP_URL, oidc, mcpRedirectUris: redirectAllowList(c.MCP_REDIRECT_URIS) };
   return cached;
 }
 

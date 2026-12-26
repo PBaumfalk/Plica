@@ -6,6 +6,7 @@
  * dynamischer Registrierung kann jeder eine beliebige https-Adresse eintragen,
  * PLICA würde sonst zur offenen Weiterleitung (RFC 9700, 4.11.1).
  */
+import { OAUTH_NEXT_MAX } from "@/lib/next-path";
 import { audit } from "@/server/audit";
 import { viewerForToken } from "@/server/auth/session";
 import { config } from "@/server/config";
@@ -23,14 +24,18 @@ export async function GET(req: Request) {
   if (!mcpEnabled()) return notFound();
   const url = new URL(req.url);
   if (!rateLimit(`oauth-authorize:${ipKey(clientIp(req.headers))}`, 60, 60_000).ok) return htmlPage(429, messagePage("Zu viele Anfragen", "Bitte einen Moment warten und erneut versuchen."));
-  const check = await checkAuthorize(pickAuthorizeParams((k) => url.searchParams.get(k)));
+  const params = pickAuthorizeParams((k) => url.searchParams.get(k));
+  // Rücksprung nach der Anmeldung: nur die bekannten Parameter, und nie länger als safeNextPath zulässt
+  const nextPath = `/oauth/authorize?${new URLSearchParams(params as Record<string, string>).toString()}`;
+  if (nextPath.length > OAUTH_NEXT_MAX) return htmlPage(400, messagePage("Anfrage ungültig", `${INVALID} (Anfrage zu lang.)`));
+  const check = await checkAuthorize(params);
   if (!check.ok) return htmlPage(400, messagePage("Anfrage ungültig", check.fatal ? check.message : `${INVALID} (${check.message})`));
 
   const token = sessionToken(req);
   const viewer = await viewerForToken(token);
   if (!viewer || viewer.mfaPending || !token) {
     // Zurück hierher nach der Anmeldung – über SSO, wenn eingerichtet, sonst über die Anmeldeseite
-    const next = encodeURIComponent(`/oauth/authorize${url.search}`);
+    const next = encodeURIComponent(nextPath);
     const app = config().APP_URL;
     if (viewer?.mfaPending) return redirect(`${app}/login/zwei-faktor?next=${next}`);
     return redirect(config().oidc ? `${app}/api/auth/oidc/start?next=${next}` : `${app}/login?next=${next}`);

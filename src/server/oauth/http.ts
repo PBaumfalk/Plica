@@ -30,10 +30,8 @@ export function mcpUnauthorized(invalidToken: boolean, message = "Anmeldung erfo
 
 /** Körper als application/x-www-form-urlencoded oder JSON (höchstens `max` Bytes). */
 export async function readParams(req: Request, max = 20_000): Promise<Record<string, string> | null> {
-  const len = Number(req.headers.get("content-length") ?? "0");
-  if (!Number.isFinite(len) || len > max) return null;
-  const text = await req.text();
-  if (text.length > max) return null;
+  const text = await readCapped(req, max);
+  if (text === undefined) return null;
   const type = req.headers.get("content-type") ?? "";
   if (type.includes("application/json")) {
     try {
@@ -47,11 +45,30 @@ export async function readParams(req: Request, max = 20_000): Promise<Record<str
   return Object.fromEntries(new URLSearchParams(text));
 }
 
-export async function readJsonBody(req: Request, max: number): Promise<unknown> {
+/** Körper lesen, aber nach `max` Bytes abbrechen – auch ohne oder mit falschem Content-Length. */
+export async function readCapped(req: Request, max: number): Promise<string | undefined> {
   const len = Number(req.headers.get("content-length") ?? "0");
   if (!Number.isFinite(len) || len > max) return undefined;
-  const text = await req.text();
-  if (text.length > max) return undefined;
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      void reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export async function readJsonBody(req: Request, max: number): Promise<unknown> {
+  const text = await readCapped(req, max);
+  if (text === undefined) return undefined;
   try {
     return JSON.parse(text);
   } catch {
@@ -132,6 +149,7 @@ export function consentPage(input: { clientName: string; redirectHost: string; u
     "Zugriff erlauben",
     `<h1>Zugriff erlauben?</h1>
 <p><strong>${esc(input.clientName)}</strong> möchte im Namen von <strong>${esc(input.userName)}</strong> <span class="muted">(${esc(input.userEmail)})</span> auf den Workspace <strong>${esc(input.workspaceName)}</strong> zugreifen – ${input.write ? "<strong>lesend und schreibend</strong>" : "<strong>nur lesend</strong>"}.</p>
+<p class="target">Nach der Zustimmung geht es zurück an <strong>${esc(input.redirectHost)}</strong>${/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(input.redirectHost) ? " (ein Programm auf diesem Computer)" : ""}. Der Name „${esc(input.clientName)}“ stammt vom Programm selbst. Zulassen nur, wenn du die Verbindung gerade selbst gestartet hast und die Adresse passt.</p>
 <p class="label">Erlaubt:</p>
 <ul>
 ${allowed}
@@ -142,7 +160,7 @@ ${allowed}
 <li>Mitglieder, Rollen und Einstellungen verwalten</li>
 </ul>
 ${input.writeDenied ? `<p class="note">Deine Rolle in diesem Workspace erlaubt keine Änderungen. Der Zugang wird nur lesend erteilt.</p>` : ""}
-<p class="muted">Es gelten immer auch die Rechte deiner Rolle. Rücksprung an: ${esc(input.redirectHost)}. Du kannst den Zugang jederzeit unter Einstellungen → Verbundene Anwendungen widerrufen. Für einen anderen Workspace wechsle ihn zuerst in PLICA und starte die Verbindung erneut.</p>
+<p class="muted">Es gelten immer auch die Rechte deiner Rolle. Du kannst den Zugang jederzeit unter Einstellungen → Verbundene Anwendungen widerrufen. Für einen anderen Workspace wechsle ihn zuerst in PLICA und starte die Verbindung erneut.</p>
 <form method="post" action="/oauth/authorize">
 ${hidden}
 <div class="actions">
@@ -163,6 +181,8 @@ h1{margin:0 0 12px;font-size:22px}
 ul{padding-left:20px;margin-top:4px}
 .label{margin:16px 0 0;font-weight:600;font-size:14px}
 .muted{color:var(--muted);font-size:14px}
+.target{border:1px solid var(--border);border-left:4px solid var(--primary);border-radius:8px;padding:10px 12px}
+.target strong{font-size:18px;word-break:break-all}
 .note{background:var(--note);border-radius:8px;padding:10px 12px;font-size:14px}
 .actions{display:flex;gap:12px;justify-content:flex-end;margin-top:20px}
 button{font:inherit;padding:10px 18px;border-radius:8px;border:1px solid var(--border);cursor:pointer}

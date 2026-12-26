@@ -72,6 +72,7 @@ async function main() {
       const { hashPassword } = await import("@/server/auth/password");
       const { randomToken } = await import("@/server/lib/crypto");
       const { audit } = await import("@/server/audit");
+      const { revokeUserGrants } = await import("@/server/oauth/service");
       const { eq, sql } = await import("drizzle-orm");
       const user = await db.query.users.findFirst({ where: sql`lower(${schema.users.email}) = ${email}` });
       if (!user) {
@@ -93,7 +94,8 @@ async function main() {
       await db.update(schema.users).set({ passwordHash: await hashPassword(pw) }).where(eq(schema.users.id, user.id));
       await db.delete(schema.sessions).where(eq(schema.sessions.userId, user.id));
       await audit({ userId: user.id, action: "password.reset_cli", meta: ssoOnly ? { ssoOverride: true } : undefined });
-      console.log(`Neues Passwort für ${user.email}: ${pw}\nAlle Sitzungen wurden beendet. Bitte nach der Anmeldung ändern.`);
+      const grants = await revokeUserGrants(user.id, { reason: "password_reset", by: null });
+      console.log(`Neues Passwort für ${user.email}: ${pw}\nAlle Sitzungen${grants ? ` und ${grants} Verbindung(en) zu KI-Assistenten` : ""} wurden beendet. Bitte nach der Anmeldung ändern.`);
       if (ssoOnly) console.log("Hinweis: Dieses SSO-Konto kann sich jetzt auch mit Passwort anmelden (/login?lokal=1). Nach dem Notfall den Zugang beim Anbieter prüfen.");
       return;
     }

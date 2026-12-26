@@ -182,6 +182,11 @@ export const oauthTokens = pgTable(
     expiresAt: ts("expires_at").notNull(),
     /** Nur Refresh-Tokens: einmal benutzt. Erneute Verwendung widerruft den Grant. */
     rotatedAt: ts("rotated_at"),
+    /**
+     * Nur Refresh-Tokens, nur kurz nach der Rotation: das Nachfolgepaar,
+     * verschlüsselt. Erlaubt eine Wiederholung binnen 30 s (Netzfehler beim Client).
+     */
+    successor: text("successor"),
     createdAt: now("created_at"),
   },
   (t) => [index("oauth_tokens_grant_idx").on(t.grantId), index("oauth_tokens_expires_idx").on(t.expiresAt)],

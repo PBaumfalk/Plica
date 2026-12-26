@@ -39,6 +39,7 @@ CREATE TABLE "oauth_tokens" (
 	"kind" text NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"rotated_at" timestamp with time zone,
+	"successor" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint

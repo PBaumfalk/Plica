@@ -9,13 +9,13 @@
  */
 import "server-only";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull, lt, notExists, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from "drizzle-orm";
 import { audit } from "../audit";
 import { can } from "../auth/rbac";
 import { config } from "../config";
-import { db, schema } from "../db";
+import { db, schema, type Tx } from "../db";
 import type { Role } from "../db/schema";
-import { sha256 } from "../lib/crypto";
+import { decrypt, encrypt, sha256 } from "../lib/crypto";
 
 export const SCOPE_READ = "plica:read";
 export const SCOPE_WRITE = "plica:write";
@@ -25,6 +25,8 @@ export type McpScope = "read" | "write";
 export const CODE_TTL_MS = 10 * 60_000;
 export const ACCESS_TTL_S = 3600;
 export const REFRESH_TTL_MS = 30 * 86_400_000;
+/** Wiederholt ein Client denselben Refresh binnen 30 s (Antwort verloren), bekommt er dasselbe Nachfolgepaar. */
+export const REFRESH_GRACE_MS = 30_000;
 /** Registrierte Clients ohne Grant und ohne Nutzung werden nach 30 Tagen gelöscht. */
 export const CLIENT_IDLE_MS = 30 * 86_400_000;
 export const ACCESS_PREFIX = "plca_";
@@ -59,8 +61,24 @@ export function verifyPkce(verifier: string, challenge: string): boolean {
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-/** Redirect-URIs: `https://…` oder `http://localhost|127.0.0.1:*`; ohne Fragment und ohne Zugangsdaten. */
-export function redirectUriAllowed(uri: string): boolean {
+/** Passt die Adresse zu einem Eintrag aus MCP_REDIRECT_URIS? Exakt, gleicher Ursprung (Eintrag ohne Pfad) oder Pfad-Präfix (Eintrag endet auf „/“). */
+function inAllowList(url: URL, uri: string, allow: string[]): boolean {
+  return allow.some((entry) => {
+    if (uri === entry) return true;
+    const e = new URL(entry);
+    if (e.origin !== url.origin) return false;
+    if (/^https:\/\/[^/]+\/?$/.test(entry)) return true;
+    return entry.endsWith("/") && url.pathname.startsWith(e.pathname);
+  });
+}
+
+/**
+ * Redirect-URIs bei der Registrierung und vor jeder Zustimmung: Loopback
+ * (`http://localhost|127.0.0.1`, beliebiger Port und Pfad, z. B. Claude Code) oder
+ * eine Adresse aus MCP_REDIRECT_URIS. Ohne Fragment und ohne Zugangsdaten. So kann
+ * niemand per Registrierung einen Client mit Rücksprung auf eine eigene Seite anlegen.
+ */
+export function redirectUriAllowed(uri: string, allow = config().mcpRedirectUris): boolean {
   let url: URL;
   try {
     url = new URL(uri);
@@ -68,8 +86,14 @@ export function redirectUriAllowed(uri: string): boolean {
     return false;
   }
   if (url.hash || url.username || url.password || uri.includes("#")) return false;
-  if (url.protocol === "https:") return true;
-  return url.protocol === "http:" && LOOPBACK.has(url.hostname);
+  if (url.protocol === "http:") return LOOPBACK.has(url.hostname);
+  return url.protocol === "https:" && inAllowList(url, uri, allow);
+}
+
+/** Name eines Clients: ohne Steuer- und Formatzeichen (Bidi-Overrides, Zero-Width), höchstens 100 Zeichen. */
+export function cleanClientName(raw: unknown): string {
+  const s = typeof raw === "string" ? raw : "";
+  return s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 100) || "KI-Assistent";
 }
 
 /** Darf diese Rolle überhaupt etwas schreiben, das die MCP-Werkzeuge anbieten? */
@@ -134,6 +158,8 @@ export async function checkAuthorize(p: AuthorizeParams): Promise<AuthorizeCheck
   const client = await getClient(p.client_id);
   if (!client) return { ok: false, fatal: true, message: "Unbekannter Client. Bitte die Verbindung im Programm neu einrichten." };
   if (!p.redirect_uri || !client.redirectUris.includes(p.redirect_uri)) return { ok: false, fatal: true, message: "Die Rücksprungadresse ist für diesen Client nicht registriert." };
+  // Auch nach der Registrierung: Wurde MCP_REDIRECT_URIS enger gefasst, gilt das sofort
+  if (!redirectUriAllowed(p.redirect_uri)) return { ok: false, fatal: true, message: "Die Rücksprungadresse ist auf diesem Server nicht zugelassen." };
   const back = (error: string, description: string): AuthorizeCheck => ({
     ok: false,
     fatal: false,
@@ -184,13 +210,12 @@ export const denyRedirect = (c: CheckedAuthorize) => withParams(c.redirectUri, {
 export async function registerClient(input: Record<string, unknown>) {
   const uris = input.redirect_uris;
   if (!Array.isArray(uris) || uris.length === 0 || uris.length > 10 || !uris.every((u): u is string => typeof u === "string" && u.length <= 500)) throw new OAuthError("invalid_redirect_uri", "redirect_uris: 1 bis 10 Adressen.");
-  if (uris.some((u) => !redirectUriAllowed(u))) throw new OAuthError("invalid_redirect_uri", "Nur https:// oder http://localhost bzw. http://127.0.0.1 sind erlaubt, ohne Fragment und Zugangsdaten.");
+  if (uris.some((u) => !redirectUriAllowed(u))) throw new OAuthError("invalid_redirect_uri", "Rücksprungadresse nicht zugelassen. Erlaubt sind http://localhost bzw. http://127.0.0.1 und die in MCP_REDIRECT_URIS eingetragenen Adressen, ohne Fragment und Zugangsdaten.");
   if (input.token_endpoint_auth_method !== undefined && input.token_endpoint_auth_method !== "none") throw new OAuthError("invalid_client_metadata", "Nur öffentliche Clients (token_endpoint_auth_method none).");
   if (input.grant_types !== undefined && (!Array.isArray(input.grant_types) || input.grant_types.some((g) => g !== "authorization_code" && g !== "refresh_token"))) throw new OAuthError("invalid_client_metadata", "grant_types: nur authorization_code und refresh_token.");
   if (input.response_types !== undefined && (!Array.isArray(input.response_types) || input.response_types.some((r) => r !== "code"))) throw new OAuthError("invalid_client_metadata", "response_types: nur code.");
-  const raw = typeof input.client_name === "string" ? input.client_name : "";
-  // Steuerzeichen raus; der Name erscheint auf der Zustimmungsseite (dort zusätzlich HTML-maskiert)
-  const name = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 100) || "KI-Assistent";
+  // Der Name erscheint auf der Zustimmungsseite (dort zusätzlich HTML-maskiert)
+  const name = cleanClientName(input.client_name);
   const id = `${CLIENT_PREFIX}${randomBytes(16).toString("base64url")}`;
   const [row] = await db.insert(schema.oauthClients).values({ id, name, redirectUris: [...new Set(uris)] }).returning();
   return {
@@ -214,24 +239,28 @@ export interface TokenResponse {
   scope: string;
 }
 
-async function issueTokens(grantId: string, scope: string): Promise<TokenResponse> {
+async function issueTokens(grantId: string, scope: string, tx: Tx | typeof db = db): Promise<TokenResponse> {
   const access = ACCESS_PREFIX + randomBytes(32).toString("base64url");
   const refresh = REFRESH_PREFIX + randomBytes(32).toString("base64url");
   const t = Date.now();
-  await db.insert(schema.oauthTokens).values([
+  await tx.insert(schema.oauthTokens).values([
     { tokenHash: hashToken(access), grantId, kind: "access", expiresAt: new Date(t + ACCESS_TTL_S * 1000) },
     { tokenHash: hashToken(refresh), grantId, kind: "refresh", expiresAt: new Date(t + REFRESH_TTL_MS) },
   ]);
   return { access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: refresh, scope };
 }
 
-/** Aktuelle Rolle der Person im Workspace – null, wenn gesperrt oder kein Mitglied mehr. */
-async function currentRole(userId: string, workspaceId: string): Promise<Role | null> {
+/**
+ * Aktuelle Rolle der Person im Workspace – null, wenn gesperrt oder kein Mitglied mehr.
+ * Mit `grantedAt`: Die Mitgliedschaft muss älter sein als der Grant. Wer entfernt und
+ * neu eingeladen wurde, belebt so keinen alten Zugang wieder.
+ */
+async function currentRole(userId: string, workspaceId: string, grantedAt?: Date): Promise<Role | null> {
   const [m] = await db
     .select({ role: schema.memberships.role, disabled: schema.users.disabledAt })
     .from(schema.memberships)
     .innerJoin(schema.users, eq(schema.users.id, schema.memberships.userId))
-    .where(and(eq(schema.memberships.userId, userId), eq(schema.memberships.workspaceId, workspaceId)));
+    .where(and(eq(schema.memberships.userId, userId), eq(schema.memberships.workspaceId, workspaceId), grantedAt ? lte(schema.memberships.createdAt, grantedAt) : undefined));
   return m && !m.disabled ? m.role : null;
 }
 
@@ -241,6 +270,22 @@ export async function revokeGrant(grantId: string, by: { userId: string | null; 
   await db.delete(schema.oauthTokens).where(eq(schema.oauthTokens.grantId, grantId));
   if (g) await audit({ workspaceId: g.workspaceId, userId: by.userId, action: "mcp.grant_revoked", targetType: "oauth_grant", targetId: g.id, meta: { grantId: g.id, client: g.clientName, reason: by.reason } });
   return !!g;
+}
+
+/**
+ * Alle Grants einer Person widerrufen (alle Workspaces oder einer): nach
+ * Passwortwechsel, „Andere Sitzungen beenden“, Abschalten des zweiten Faktors,
+ * Entfernen aus dem Workspace. Die Tokens werden gelöscht.
+ */
+export async function revokeUserGrants(userId: string, opts: { workspaceId?: string; reason: string; by?: string | null }) {
+  const g = schema.oauthGrants;
+  // Noch nicht eingelöste Codes verfallen mit
+  await db.delete(schema.oauthCodes).where(and(eq(schema.oauthCodes.userId, userId), isNull(schema.oauthCodes.usedAt), opts.workspaceId ? eq(schema.oauthCodes.workspaceId, opts.workspaceId) : undefined));
+  const rows = await db.update(g).set({ revokedAt: new Date() }).where(and(eq(g.userId, userId), isNull(g.revokedAt), opts.workspaceId ? eq(g.workspaceId, opts.workspaceId) : undefined)).returning();
+  if (!rows.length) return 0;
+  await db.delete(schema.oauthTokens).where(inArray(schema.oauthTokens.grantId, rows.map((r) => r.id)));
+  for (const r of rows) await audit({ workspaceId: r.workspaceId, userId: opts.by === undefined ? userId : opts.by, action: "mcp.grant_revoked", targetType: "oauth_grant", targetId: r.id, meta: { grantId: r.id, client: r.clientName, reason: opts.reason } });
+  return rows.length;
 }
 
 export async function exchangeCode(p: { code?: string; redirect_uri?: string; client_id?: string; code_verifier?: string; resource?: string }): Promise<TokenResponse> {
@@ -276,25 +321,63 @@ export async function exchangeCode(p: { code?: string; redirect_uri?: string; cl
   return issueTokens(grant.id, scope);
 }
 
+type SuccessorPair = { access_token: string; refresh_token: string; scope: string; issuedAt: number };
+const SUCCESSOR_PURPOSE = "oauth-refresh-successor";
+
 export async function refreshTokens(p: { refresh_token?: string; client_id?: string; resource?: string }): Promise<TokenResponse> {
   if (!p.refresh_token || !p.refresh_token.startsWith(REFRESH_PREFIX) || p.refresh_token.length > 200) throw new OAuthError(p.refresh_token ? "invalid_grant" : "invalid_request", p.refresh_token ? "Unbekanntes Refresh-Token." : "refresh_token ist Pflicht.");
+  if (!p.client_id) throw new OAuthError("invalid_request", "client_id ist Pflicht.");
   const hash = hashToken(p.refresh_token);
   const row = await db.query.oauthTokens.findFirst({ where: and(eq(schema.oauthTokens.tokenHash, hash), eq(schema.oauthTokens.kind, "refresh")) });
   if (!row) throw new OAuthError("invalid_grant", "Unbekanntes Refresh-Token.");
-  const rotated = row.rotatedAt ? [] : await db.update(schema.oauthTokens).set({ rotatedAt: new Date() }).where(and(eq(schema.oauthTokens.tokenHash, hash), isNull(schema.oauthTokens.rotatedAt))).returning({ h: schema.oauthTokens.tokenHash });
-  if (!rotated.length) {
-    // Wiederverwendung eines rotierten Tokens: Diebstahl annehmen, Grant widerrufen
-    await revokeGrant(row.grantId, { userId: null, reason: "refresh_reuse" });
-    throw new OAuthError("invalid_grant", "Refresh-Token bereits benutzt.");
-  }
-  if (row.expiresAt.getTime() <= Date.now()) throw new OAuthError("invalid_grant", "Refresh-Token abgelaufen.");
   const grant = await db.query.oauthGrants.findFirst({ where: eq(schema.oauthGrants.id, row.grantId) });
   if (!grant || grant.revokedAt) throw new OAuthError("invalid_grant", "Zugang widerrufen.");
-  if (p.client_id !== undefined && grant.clientId !== p.client_id) throw new OAuthError("invalid_grant", "Refresh-Token gehört zu einem anderen Client.");
+  if (grant.clientId !== p.client_id) throw new OAuthError("invalid_grant", "Refresh-Token gehört zu einem anderen Client.");
+  if (row.rotatedAt) return replayRefresh(row);
+  if (row.expiresAt.getTime() <= Date.now()) throw new OAuthError("invalid_grant", "Refresh-Token abgelaufen.");
   if (p.resource !== undefined && (!resourceAllowed(p.resource) || (grant.resource && stripSlash(p.resource) !== grant.resource))) throw new OAuthError("invalid_target", "Die Ressource passt nicht zum Zugang.");
-  if (!(await currentRole(grant.userId, grant.workspaceId))) throw new OAuthError("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
+  if (!(await currentRole(grant.userId, grant.workspaceId, grant.createdAt))) throw new OAuthError("invalid_grant", "Kein Zugriff mehr auf den Workspace.");
+
+  // Rotation in einer Transaktion: Zwei gleichzeitige Anfragen mit demselben Token
+  // warten auf die Zeilensperre; die zweite sieht danach das Nachfolgepaar.
+  const out = await db.transaction(async (tx) => {
+    const claimed = await tx.update(schema.oauthTokens).set({ rotatedAt: new Date() }).where(and(eq(schema.oauthTokens.tokenHash, hash), isNull(schema.oauthTokens.rotatedAt))).returning({ h: schema.oauthTokens.tokenHash });
+    if (!claimed.length) return null;
+    const next = await issueTokens(grant.id, grant.scope, tx);
+    const pair: SuccessorPair = { access_token: next.access_token, refresh_token: next.refresh_token, scope: next.scope, issuedAt: Date.now() };
+    await tx.update(schema.oauthTokens).set({ successor: encrypt(JSON.stringify(pair), SUCCESSOR_PURPOSE) }).where(eq(schema.oauthTokens.tokenHash, hash));
+    return next;
+  });
+  if (!out) {
+    const again = await db.query.oauthTokens.findFirst({ where: eq(schema.oauthTokens.tokenHash, hash) });
+    if (!again) throw new OAuthError("invalid_grant", "Zugang widerrufen.");
+    return replayRefresh(again);
+  }
+  // Nachfolgepaare älterer Rotationen dieses Grants nicht länger als nötig aufheben
+  await db
+    .update(schema.oauthTokens)
+    .set({ successor: null })
+    .where(and(eq(schema.oauthTokens.grantId, grant.id), isNotNull(schema.oauthTokens.successor), lt(schema.oauthTokens.rotatedAt, new Date(Date.now() - REFRESH_GRACE_MS))));
   await db.update(schema.oauthClients).set({ lastUsedAt: new Date() }).where(eq(schema.oauthClients.id, grant.clientId));
-  return issueTokens(grant.id, grant.scope);
+  return out;
+}
+
+/**
+ * Ein bereits rotiertes Refresh-Token kommt erneut. Binnen 30 s und solange das
+ * Nachfolgepaar unbenutzt ist: dasselbe Paar noch einmal (Antwort ging verloren).
+ * Danach: Diebstahl annehmen und den ganzen Grant widerrufen.
+ */
+async function replayRefresh(row: typeof schema.oauthTokens.$inferSelect): Promise<TokenResponse> {
+  if (row.rotatedAt && row.successor && Date.now() - row.rotatedAt.getTime() <= REFRESH_GRACE_MS) {
+    const pair = JSON.parse(decrypt(row.successor, SUCCESSOR_PURPOSE)) as SuccessorPair;
+    const succ = await db.query.oauthTokens.findFirst({ where: eq(schema.oauthTokens.tokenHash, hashToken(pair.refresh_token)) });
+    if (succ && !succ.rotatedAt) {
+      const left = Math.max(1, ACCESS_TTL_S - Math.floor((Date.now() - pair.issuedAt) / 1000));
+      return { access_token: pair.access_token, token_type: "Bearer", expires_in: left, refresh_token: pair.refresh_token, scope: pair.scope };
+    }
+  }
+  await revokeGrant(row.grantId, { userId: null, reason: "refresh_reuse" });
+  throw new OAuthError("invalid_grant", "Refresh-Token bereits benutzt.");
 }
 
 /** RFC 7009: Refresh-Token widerruft den ganzen Grant, Access-Token nur sich selbst. Unbekanntes ist kein Fehler. */
@@ -330,7 +413,7 @@ export async function principalForAccessToken(token: string): Promise<McpPrincip
     .where(and(eq(schema.oauthTokens.tokenHash, hashToken(token)), eq(schema.oauthTokens.kind, "access"), gt(schema.oauthTokens.expiresAt, new Date()), isNull(schema.oauthGrants.revokedAt)));
   if (!row) return null;
   const g = row.grant;
-  const role = await currentRole(g.userId, g.workspaceId);
+  const role = await currentRole(g.userId, g.workspaceId, g.createdAt);
   if (!role) return null;
   // lastUsedAt höchstens minütlich schreiben
   if (!g.lastUsedAt || Date.now() - g.lastUsedAt.getTime() > 60_000) await db.update(schema.oauthGrants).set({ lastUsedAt: new Date() }).where(eq(schema.oauthGrants.id, g.id));
@@ -342,6 +425,10 @@ export async function principalForAccessToken(token: string): Promise<McpPrincip
 export async function oauthCleanup(now = new Date()) {
   const codes = (await db.delete(schema.oauthCodes).where(lt(schema.oauthCodes.expiresAt, now)).returning({ h: schema.oauthCodes.codeHash })).length;
   const tokens = (await db.delete(schema.oauthTokens).where(lt(schema.oauthTokens.expiresAt, now)).returning({ h: schema.oauthTokens.tokenHash })).length;
+  await db
+    .update(schema.oauthTokens)
+    .set({ successor: null })
+    .where(and(isNotNull(schema.oauthTokens.successor), lt(schema.oauthTokens.rotatedAt, new Date(now.getTime() - REFRESH_GRACE_MS))));
   const cutoff = new Date(now.getTime() - REFRESH_TTL_MS);
   // Grants ohne gültiges Token sind tot; widerrufene bleiben 30 Tage sichtbar
   const g = schema.oauthGrants;
@@ -376,6 +463,8 @@ export async function listGrants(opts: { workspaceId: string; userId?: string })
     .from(g)
     .innerJoin(schema.users, eq(schema.users.id, g.userId))
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, g.workspaceId))
+    // Nur aktuelle Mitglieder, deren Mitgliedschaft älter ist als der Grant
+    .innerJoin(schema.memberships, and(eq(schema.memberships.userId, g.userId), eq(schema.memberships.workspaceId, g.workspaceId), lte(schema.memberships.createdAt, g.createdAt)))
     .where(and(eq(g.workspaceId, opts.workspaceId), opts.userId ? eq(g.userId, opts.userId) : undefined, isNull(g.revokedAt)))
     .orderBy(sql`${g.createdAt} desc`);
 }

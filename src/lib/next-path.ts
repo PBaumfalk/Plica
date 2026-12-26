@@ -3,9 +3,15 @@
  * kein //host, keine Steuerzeichen, Backslashes oder Punktsegmente.
  * Isomorph (Server und Browser).
  */
+/**
+ * Längste Rücksprungadresse zur OAuth-Zustimmung. /oauth/authorize lehnt längere
+ * Anfragen vorab ab (400), damit der Rücksprung nach der Anmeldung nie abgeschnitten wird.
+ */
+export const OAUTH_NEXT_MAX = 2000;
+
 export function safeNextPath(v: unknown): string {
   // OAuth-Anfragen von KI-Assistenten sind lang (Rücksprungadresse, state, PKCE)
-  const max = typeof v === "string" && v.startsWith("/oauth/authorize?") ? 2000 : 500;
+  const max = typeof v === "string" && v.startsWith("/oauth/authorize?") ? OAUTH_NEXT_MAX : 500;
   if (typeof v !== "string" || v.length > max || !v.startsWith("/") || v.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(v)) return "/";
   if (/(^|\/)(\.|%2e){1,2}(\/|$)/i.test(v)) return "/";
   try {

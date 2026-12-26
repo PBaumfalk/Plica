@@ -6,6 +6,7 @@ import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { audit } from "../audit";
+import { revokeUserGrants } from "../oauth/service";
 import { endSessionUrl } from "../auth/oidc";
 import { hashPassword, passwordProblem, verifyPassword } from "../auth/password";
 import { assertViewer, createSession, destroySession, getViewer } from "../auth/session";
@@ -177,6 +178,8 @@ export async function disableTotp(password: string): Promise<ActionResult<null>>
     if (!user || !(await verifyPassword(user.passwordHash, password))) return fail("Das Passwort stimmt nicht.");
     await db.update(schema.users).set({ totpEnabled: false, totpSecret: null, recoveryCodes: null }).where(eq(schema.users.id, user.id));
     await audit({ userId: user.id, workspaceId: v.workspace.id, action: "mfa.disabled" });
+    // Verbundene KI-Assistenten erneut bestätigen lassen
+    await revokeUserGrants(user.id, { reason: "mfa_disabled" });
     return ok(null);
   });
 }
@@ -192,6 +195,8 @@ export async function changePassword(current: string, next: string): Promise<Act
     // Alle anderen Sitzungen beenden
     await db.delete(schema.sessions).where(and(eq(schema.sessions.userId, user.id), sql`${schema.sessions.id} <> ${v.sessionId}`));
     await audit({ userId: user.id, workspaceId: v.workspace.id, action: "password.changed" });
+    // … und alle Zugänge verbundener KI-Assistenten (MCP)
+    await revokeUserGrants(user.id, { reason: "password_changed" });
     return ok(null);
   });
 }
