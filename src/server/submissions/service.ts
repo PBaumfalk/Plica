@@ -265,14 +265,14 @@ async function scopedIds(workspaceId: string, ids: string[]) {
   return rows;
 }
 
-export async function setStatus(workspaceId: string, userId: string, ids: string[], status: SubmissionStatus) {
+export async function setStatus(workspaceId: string, userId: string, ids: string[], status: SubmissionStatus, source: "ui" | "mcp" = "ui") {
   if (!STATUSES.includes(status)) throw new Error("invalid status");
   const rows = await scopedIds(workspaceId, ids);
   let changed = 0;
   for (const r of rows) {
     if (r.status === status) continue;
     // Zentral über emitStatusChanged: Verlauf, Workflow-Auslöser und Schleifenschutz an einer Stelle
-    if (!(await emitStatusChanged({ submissionId: r.id, from: r.status, to: status, userId, source: "ui" }))) continue;
+    if (!(await emitStatusChanged({ submissionId: r.id, from: r.status, to: status, userId, source }))) continue;
     changed++;
   }
   return changed;

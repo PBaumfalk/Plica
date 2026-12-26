@@ -11,7 +11,7 @@ import { enqueue } from "../queue/enqueue";
 /** Mehr als drei verkettete Statuswechsel durch Workflows deuten auf eine Schleife hin. */
 export const MAX_WORKFLOW_DEPTH = 3;
 
-export async function emitStatusChanged(e: { submissionId: string; from: string; to: SubmissionStatus; userId: string | null; depth?: number; source?: "ui" | "api" | "workflow" | "approval" }): Promise<boolean> {
+export async function emitStatusChanged(e: { submissionId: string; from: string; to: SubmissionStatus; userId: string | null; depth?: number; source?: "ui" | "api" | "mcp" | "workflow" | "approval" }): Promise<boolean> {
   const depth = e.depth ?? 0;
   return db.transaction(async (tx) => {
     const updated = await tx
