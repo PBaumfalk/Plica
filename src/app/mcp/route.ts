@@ -8,13 +8,21 @@ import { eq } from "drizzle-orm";
 import { ApiError, authenticate } from "@/server/api/auth";
 import { TOKEN_PREFIX } from "@/server/api/tokens";
 import { db, schema } from "@/server/db";
-import { rateLimit } from "@/server/lib/ratelimit";
+import { rateLimit, rateLimited } from "@/server/lib/ratelimit";
+import { clientIp, ipKey } from "@/server/lib/request";
 import { createMcpServer } from "@/server/mcp/tools";
 import { mcpEnabled, mcpUnauthorized, notFound, oauthJson, readJsonBody } from "@/server/oauth/http";
 import { ACCESS_PREFIX, principalForAccessToken, type McpPrincipal } from "@/server/oauth/service";
 
-/** Größte Anfrage: eine vollständige Formular-Definition passt bequem hinein. */
-const MCP_BODY_LIMIT = 1024 * 1024;
+/**
+ * Größte Anfrage: Über MCP werden keine Dateien hochgeladen; der größte Eingang ist
+ * eine Formular-Definition. 512 KB reichen auch für sehr große Formulare.
+ */
+const MCP_BODY_LIMIT = 512 * 1024;
+/** Fehlversuche ohne gültiges Token je IP und Minute – danach 429 ohne Datenbankabfrage. */
+const MCP_FAIL_LIMIT = 30;
+/** Alle Anfragen je IP und Minute (über alle Tokens). */
+const MCP_IP_LIMIT = 600;
 
 const rpcError = (status: number, code: number, message: string, headers?: Record<string, string>) => oauthJson({ jsonrpc: "2.0", error: { code, message }, id: null }, status, headers);
 
@@ -41,8 +49,19 @@ async function principal(req: Request): Promise<McpPrincipal | Response> {
 
 export async function POST(req: Request) {
   if (!mcpEnabled()) return notFound();
+  // Reihenfolge: IP-Limit, Token prüfen, Token-Limit – erst dann den Körper lesen
+  const ip = ipKey(clientIp(req.headers));
+  const failKey = `mcp-fail:${ip}`;
+  const blocked = rateLimited(failKey, MCP_FAIL_LIMIT);
+  if (blocked.limited) return rpcError(429, -32000, "Zu viele ungültige Anfragen. Bitte etwas warten.", { "retry-after": String(blocked.retryAfter) });
+  const perIp = rateLimit(`mcp-ip:${ip}`, MCP_IP_LIMIT, 60_000);
+  if (!perIp.ok) return rpcError(429, -32000, "Zu viele Anfragen. Bitte etwas warten.", { "retry-after": String(perIp.retryAfter) });
   const p = await principal(req);
-  if (p instanceof Response) return p;
+  if (p instanceof Response) {
+    // Ungültige Tokens bekommen keinen eigenen Zähler: es zählt die IP
+    if (p.status === 401) rateLimit(failKey, MCP_FAIL_LIMIT, 60_000);
+    return p;
+  }
   const rl = rateLimit(`mcp:${p.credentialId}`, 300, 60_000);
   if (!rl.ok) return rpcError(429, -32000, "Zu viele Anfragen. Bitte etwas warten.", { "retry-after": String(rl.retryAfter) });
   const body = await readJsonBody(req, MCP_BODY_LIMIT);

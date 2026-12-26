@@ -297,14 +297,15 @@ export function createMcpServer(ctx: McpContext): McpServer {
     "einsendung_status_setzen",
     {
       title: "Status setzen",
-      description: "Setzt den Status einer oder mehrerer Einsendungen (höchstens 100). Löst wie in der Oberfläche die Automationen „Status geändert“ aus. Status: new, in_review, approved, rejected, done, spam.",
+      description: "Setzt den Status einer oder mehrerer Einsendungen (höchstens 100), ganz oder gar nicht: Fehlt eine, ändert sich nichts. Löst wie in der Oberfläche die Automationen „Status geändert“ aus. Status: new, in_review, approved, rejected, done, spam.",
       inputSchema: { einsendung_ids: z.array(UUID).min(1).max(100), status: STATUS },
       annotations: { ...WRITE(true), title: "Status setzen" },
     },
     ({ einsendung_ids, status }) =>
       run(async () => {
         need("submissions.update", true);
-        const changed = await setStatus(p.workspaceId, p.userId, einsendung_ids, status, "mcp");
+        // Ganz oder gar nicht: Fehlt eine Einsendung, ändert sich nichts
+        const changed = await setStatus(p.workspaceId, p.userId, einsendung_ids, status, "mcp", { requireAll: true });
         await audit({ workspaceId: p.workspaceId, userId: p.userId, action: "mcp.submission_updated", targetType: "submission", targetId: einsendung_ids.slice(0, 20).join(","), meta: { ...credMeta(), fields: ["status"], status, count: changed } });
         return { ok: true, data: { geaendert: changed, angefragt: einsendung_ids.length, status } };
       }),
@@ -314,7 +315,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
     "einsendung_tags_aendern",
     {
       title: "Kennzeichnungen ändern",
-      description: "Fügt Kennzeichnungen (Tags) hinzu oder entfernt sie, für eine oder mehrere Einsendungen (höchstens 100). Höchstens 30 Tags je Einsendung, je 40 Zeichen.",
+      description: "Fügt Kennzeichnungen (Tags) hinzu oder entfernt sie, für eine oder mehrere Einsendungen (höchstens 100), ganz oder gar nicht. Höchstens 30 Tags je Einsendung, je 40 Zeichen.",
       inputSchema: { einsendung_ids: z.array(UUID).min(1).max(100), hinzufuegen: z.array(TAG).max(30).optional(), entfernen: z.array(TAG).max(30).optional() },
       annotations: { ...WRITE(true), title: "Kennzeichnungen ändern" },
     },
@@ -322,7 +323,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
       run(async () => {
         need("submissions.update", true);
         if (!hinzufuegen?.length && !entfernen?.length) return fail("invalid_request", "hinzufuegen oder entfernen angeben.");
-        const n = await changeTags(p.workspaceId, p.userId, einsendung_ids, hinzufuegen ?? [], entfernen ?? []);
+        const n = await changeTags(p.workspaceId, p.userId, einsendung_ids, hinzufuegen ?? [], entfernen ?? [], { requireAll: true });
         await audit({ workspaceId: p.workspaceId, userId: p.userId, action: "mcp.submission_updated", targetType: "submission", targetId: einsendung_ids.slice(0, 20).join(","), meta: { ...credMeta(), fields: ["tags"], count: n } });
         return { ok: true, data: { gefunden: n } };
       }),
