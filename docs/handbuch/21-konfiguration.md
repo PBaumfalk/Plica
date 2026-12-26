@@ -100,6 +100,14 @@ Die KI hilft nur bei „Formular aus Beschreibung“. Ohne KI oder bei einem Feh
 
 Für boolesche Variablen gelten `true`, `false`, `1` und `0`.
 
+## KI-Assistenten (MCP)
+
+| Variable | Pflicht | Standard | Bedeutung |
+|---|---|---|---|
+| `MCP_ENABLED` | nein | `false` | `true`: MCP-Server unter `<APP_URL>/mcp` mit eigenem OAuth (Discovery unter `/.well-known/oauth-…`, Endpunkte unter `/oauth/…`) für KI-Assistenten wie Claude. Aus: Diese Pfade liefern 404, der Menüpunkt „Verbundene Anwendungen“ fehlt. |
+
+Einrichtung, Werkzeuge und die Pfade für den Reverse Proxy: [13 · KI-Assistenten anbinden](13-ki-assistenten-mcp.md).
+
 ## Nur für Compose und Betrieb
 
 Diese Variablen liest nicht die Anwendungsprüfung, sondern `compose.yml`, der Worker oder die Kommandozeile.

@@ -96,6 +96,8 @@ Stand der Funktionen: Alle hier aufgeführten Funktionen sind im ausgelieferten 
 | Freigaben entscheiden | ab P und Zielrolle | `/freigaben`: „Freigeben“, „Ablehnen“ | [8](08-automationen.md#freigaben), [9](09-kanzleiablaeufe.md#vier-augen-prinzip-mit-freigaben) |
 | REST-API v1 mit OpenAPI-Beschreibung | API-Schlüssel (ab A) | `/api/v1/…`, `/api/v1/openapi.json`; `src/app/api/v1/` | [Integrationen](integrationen.md#rest-api) |
 | API-Schlüssel, Webhook-Geheimnis | ab A | Einstellungen → API und Webhooks | [Integrationen](integrationen.md#schlüssel-anlegen), [Integrationen](integrationen.md#das-webhook-geheimnis) |
+| MCP-Server für KI-Assistenten (Claude) mit OAuth und Zustimmungsseite | `MCP_ENABLED=true`; Rechte der eigenen Rolle | `/mcp`, `/oauth/…`; `src/app/mcp/`, `src/server/mcp/`, `src/server/oauth/` | [13](13-ki-assistenten-mcp.md) |
+| Verbundene Anwendungen ansehen und widerrufen | eigene ab L, alle ab A | Einstellungen → Verbundene Anwendungen | [13](13-ki-assistenten-mcp.md#verbindungen-widerrufen) |
 | Übergabe an j-lawyer (Beispiel) | Empfangsdienst im LAN | Webhook + REST-API | [Integrationen](integrationen.md#beispiel-mandantenaufnahme-an-j-lawyer-im-lan) |
 
 ## Team, Workspaces und Datenschutz

@@ -35,6 +35,7 @@ Dieses Handbuch beschreibt den ausgelieferten Stand. Die durchgespielten Beispie
 10. [Team und Rollen](10-team-rollen.md) – Rollen, Einladungen, Inhaberschaft, Rollen aus SSO-Gruppen, Protokoll
 11. [Workspaces](11-workspaces.md) – mehrere Bereiche in einer Installation
 12. [Datenschutz und Aufbewahrung](12-datenschutz-aufbewahrung.md) – Fristen und endgültige Löschung
+13. [KI-Assistenten anbinden (MCP)](13-ki-assistenten-mcp.md) – Claude als Connector, Werkzeuge, Rechte, Widerruf
 
 ## Teil C – Installation und Betrieb
 
@@ -50,4 +51,4 @@ Dieses Handbuch beschreibt den ausgelieferten Stand. Die durchgespielten Beispie
 28. [Bekannte Einschränkungen](28-bekannte-einschraenkungen.md)
 29. [Funktionsliste](29-funktionsliste.md) – jede Funktion mit Rolle, Fundstelle und Kapitel
 
-Weitere Dokumente: [Integrationen: REST-API und Webhooks](integrationen.md) · [Sicherheit (OWASP ASVS)](../sicherheit/asvs.md) · [Datenschutz](../datenschutz.md)
+Weitere Dokumente: [Integrationen: REST-API und Webhooks](integrationen.md) · [KI-Assistenten (MCP)](13-ki-assistenten-mcp.md) · [Sicherheit (OWASP ASVS)](../sicherheit/asvs.md) · [Datenschutz](../datenschutz.md)

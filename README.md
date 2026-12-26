@@ -142,6 +142,9 @@ Adresse und Einrichtungscode. Jeden Befehl zeigt Claude vorher an.
   aus ([Kapitel 8](docs/handbuch/08-automationen.md))
 - **Schnittstelle:** REST-API mit OpenAPI-Beschreibung
   ([Integrationen](docs/handbuch/integrationen.md))
+- **KI-Assistenten (optional):** MCP-Server mit eigener OAuth-Anmeldung, etwa
+  für Claude als Connector – mit den Rechten der angemeldeten Person
+  ([Kapitel 13](docs/handbuch/13-ki-assistenten-mcp.md))
 - **Für das Team:** Workspaces, fünf Rollen von Leser bis Inhaber,
   Einladungen, Zwei-Faktor-Anmeldung, Anmeldung über OIDC (z. B. authentik),
   Protokoll ([Kapitel 10](docs/handbuch/10-team-rollen.md),
