@@ -106,7 +106,7 @@ Für boolesche Variablen gelten `true`, `false`, `1` und `0`.
 |---|---|---|---|
 | `MCP_ENABLED` | nein | `false` | `true`: MCP-Server unter `<APP_URL>/mcp` mit eigenem OAuth (Discovery unter `/.well-known/oauth-…`, Endpunkte unter `/oauth/…`) für KI-Assistenten wie Claude. Aus: Diese Pfade liefern 404, der Menüpunkt „Verbundene Anwendungen“ fehlt. |
 
-| `MCP_REDIRECT_URIS` | nein | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | Kommagetrennt: Rücksprungadressen, die sich per dynamischer Registrierung anmelden dürfen – exakte Adressen, ein Ursprung (`https://assistent.example`, jeder Pfad) oder ein Pfad-Präfix (endet auf `/`). Nur `https://`. Loopback (`http://localhost`, `http://127.0.0.1`, jeder Port und Pfad) ist immer erlaubt. Gilt auch für schon registrierte Clients. |
+| `MCP_REDIRECT_URIS` | nein | `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback` | Kommagetrennt: Rücksprungadressen, die sich per dynamischer Registrierung anmelden dürfen – exakte Adressen, ein Ursprung (`https://assistent.example`, jeder Pfad) oder ein Pfad-Präfix (endet auf `/`). Nur `https://`. Ursprung und Präfix sind riskant (jede Adresse darunter zählt) – möglichst exakte Adressen eintragen. Loopback (`http://localhost`, `http://127.0.0.1`, jeder Port und Pfad) ist immer erlaubt. Gilt auch für schon registrierte Clients. |
 
 Einrichtung, Werkzeuge und die Pfade für den Reverse Proxy: [13 · KI-Assistenten anbinden](13-ki-assistenten-mcp.md).
 

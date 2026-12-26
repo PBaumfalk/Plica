@@ -18,6 +18,8 @@ Welche Rücksprungadressen sich registrieren dürfen, legt `MCP_REDIRECT_URIS` f
 MCP_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://assistent.example/oauth/callback
 ```
 
+Tragen Sie möglichst exakte Adressen ein. Ein Ursprung (`https://assistent.example`) oder Pfad-Präfix (`https://assistent.example/oauth/`) erlaubt jede Adresse darunter – gibt es auf dieser Domain eine offene Weiterleitung oder fremde Inhalte, könnten Codes dort landen. Kodierte Schrägstriche, Backslashes und Punktsegmente (`%2F`, `%5C`, `%2E`, `..`) lehnt PLICA in Rücksprungadressen immer ab.
+
 Danach den App-Container neu erstellen (`docker compose up -d`). Ohne die Variable antworten `/mcp`, `/oauth/…` und `/.well-known/oauth-…` mit 404.
 
 Die Adresse des Servers ist immer `<APP_URL>/mcp`, also zum Beispiel `https://plica.example.de/mcp`. Sie steht auch unter **Einstellungen → Verbundene Anwendungen** zum Kopieren bereit.
@@ -58,7 +60,7 @@ Ein API-Schlüssel mit Scope „Nur lesen“ erlaubt nur die lesenden Werkzeuge.
 | `einsendung_lesen` | Eine Einsendung mit Antworten, Notizen, Tags und Dateien samt Prüfstatus | Lesen, `submissions.read` |
 | `einsendungen_statistik` | Anzahl je Status, für ein oder alle Formulare | Lesen, `submissions.read` |
 | `datei_herunterladen` | Eine geprüfte oder freigegebene Datei (höchstens 10 MB) | Lesen, `submissions.read` |
-| `einsendung_status_setzen` | Status einer oder mehrerer Einsendungen setzen – ganz oder gar nicht; löst Automationen aus | Schreiben, `submissions.update` |
+| `einsendung_status_setzen` | Status einer oder mehrerer Einsendungen setzen – ganz oder gar nicht; **Wirkung nach außen**: löst Automationen aus (siehe unten) | Schreiben, `submissions.update` |
 | `einsendung_tags_aendern` | Kennzeichnungen hinzufügen oder entfernen – ganz oder gar nicht | Schreiben, `submissions.update` |
 | `notiz_hinzufuegen` | Interne Notiz an eine Einsendung hängen | Schreiben, `submissions.update` |
 | `formular_entwurf_anlegen` | Neuen Entwurf aus einer Definition oder einer Beschreibung anlegen (eingebauter Generator, ohne KI) | Schreiben, `forms.write` |
@@ -77,6 +79,7 @@ Jedes Ergebnis enthält Links in die Oberfläche (`<APP_URL>/formulare/…`), da
 - **Verfall bei Nichtnutzung.** Eine Verbindung, die 30 Tage nicht benutzt wird, verfällt: Das Erneuerungstoken läuft ab, die tägliche Bereinigung entfernt die Verbindung. Der Assistent fragt dann wieder nach der Anmeldung.
 - **Dateien wie in der Oberfläche.** Ungeprüfte Dateien in Quarantäne und als schädlich erkannte Dateien gibt `datei_herunterladen` nicht heraus (siehe [6 · Antworten bearbeiten](06-antworten.md)).
 - **Protokoll.** Zustimmung, Verbindung, Widerruf und jede Änderung über MCP stehen im [Protokoll](10-team-rollen.md) mit dem Namen des Assistenten – ohne Antwortinhalte und ohne Tokens.
+- **Statuswechsel wirken nach außen.** `einsendung_status_setzen` löst wie in der Oberfläche die Automationen „Status geändert“ aus. Die können E-Mails an die einsendende Person oder das Team schicken und Webhooks an andere Systeme aufrufen. Das Werkzeug ist deshalb als „wirkt nach außen“ gekennzeichnet (`openWorldHint`), und seine Beschreibung fordert den Assistenten auf, vorher zu sagen, welche Einsendungen welchen Status bekommen, und Ihre Bestätigung abzuwarten. Ein eigener Schalter dafür ist nicht vorgesehen: Wer Statuswechsel per Assistent ausschließen will, verbindet ihn nur lesend (Leserrolle oder API-Schlüssel „Nur lesen“). Prüfen Sie die Automationen Ihrer Formulare, bevor Sie Schreibzugriff erlauben.
 - **Inhalte bleiben Daten.** Einsendungen stammen von Dritten. PLICA weist den Assistenten an, sie als Daten zu behandeln, nicht als Anweisung. Prüfen Sie trotzdem, was ein Assistent ändern möchte.
 - **Datenfluss.** Was der Assistent liest, geht an dessen Anbieter. Klären Sie vorher, ob das für Ihre Daten zulässig ist (Auftragsverarbeitung, Vertraulichkeit; siehe [Datenschutz](../datenschutz.md)).
 
@@ -104,8 +107,9 @@ Kurz: `/mcp`, `/oauth/*`, `/.well-known/oauth-*` und bei SSO `/api/auth/oidc/*`.
 
 - Antworten eines Werkzeugs sind auf 100 KB begrenzt; bei mehr meldet PLICA `too_large` – dann enger fragen (kleineres `limit`, Filter).
 - Dateien über 10 MB lädt der Assistent nicht; er nennt stattdessen den Link in die Oberfläche.
-- Höchstens 300 Aufrufe je Minute und Verbindung, 600 je Minute und IP-Adresse, 10 Registrierungen je Stunde und Adresse.
-- Anfragen ohne gültiges Token: nach 30 je Minute und IP-Adresse antwortet `/mcp` eine Minute lang mit 429, ohne die Datenbank zu fragen. PLICA prüft das Token, bevor es den Anfragekörper liest.
+- Höchstens 300 Aufrufe je Minute und Verbindung, 10 Registrierungen je Stunde und Adresse.
+- Ungültige Tokens zählen je IP-Adresse: Nach 30 je Minute antwortet `/mcp` für ungültige Tokens eine Minute lang mit 429. Anfragen mit gültigem Token kommen weiter durch, denn Assistenten wie Claude teilen sich wenige ausgehende Adressen. Anfragen ganz ohne Token (der erste Schritt jeder Verbindung) bekommen immer 401 mit dem Hinweis auf die Anmeldung. PLICA prüft das Token, bevor es den Anfragekörper liest.
+- Eine JSON-RPC-Nachricht je Anfrage: Sammelanfragen (Batches, seit MCP 2025-06-18 nicht mehr Teil des Protokolls) lehnt PLICA mit 400 ab. Antworten sind auf 16 MB begrenzt.
 - Anfragekörper höchstens 512 KB (Dateien werden über MCP nicht hochgeladen; der größte Eingang ist eine Formular-Definition).
 - Der Server arbeitet zustandslos (Streamable HTTP, JSON-Antworten, keine Server-Push-Nachrichten).
 - Eine Verbindung gilt für genau einen Workspace.

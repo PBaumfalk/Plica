@@ -16,6 +16,8 @@ Alle nennenswerten Änderungen an PLICA stehen in dieser Datei. Das Format folgt
   - Verbindungen werden automatisch getrennt bei Passwortwechsel oder -reset, Abschalten des zweiten Faktors, Beenden von Sitzungen und Entfernen aus dem Workspace; nach 30 Tagen ohne Nutzung verfallen sie.
   - `MCP_REDIRECT_URIS` legt fest, welche Rücksprungadressen sich registrieren dürfen (Standard: die Adressen von Claude; `http://localhost` und `http://127.0.0.1` immer).
   - Protokolleinträge für Zustimmung, Verbindung, Widerruf und jede Änderung über MCP.
+  - Statuswechsel über den Assistenten sind als Wirkung nach außen gekennzeichnet: Sie können Automationen mit E-Mails und Webhooks auslösen; der Assistent soll vorher nachfragen.
+  - Schutz gegen Missbrauch: eine JSON-RPC-Nachricht je Anfrage, Antworten bis 16 MB, Anfragen bis 512 KB, ungültige Tokens werden je IP begrenzt.
   - Migration `0003_oauth_mcp` (nur neue Tabellen).
 - Testsuite: `E2E_PORT` wählt einen anderen Port für `pnpm test:e2e`.
 

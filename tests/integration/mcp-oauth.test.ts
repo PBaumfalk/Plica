@@ -4,7 +4,7 @@
  * MCP-Client und Rechte (Rolle ∩ Scope) – alles über die Route-Handler.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => {
@@ -38,6 +38,7 @@ import { TOKEN_PREFIX } from "@/server/api/tokens";
 import { db, schema } from "@/server/db";
 import { randomToken, sha256, shortId } from "@/server/lib/crypto";
 import { MCP_TOOL_NAMES } from "@/server/mcp/tools";
+import { cappedResponse } from "@/server/oauth/http";
 import { cleanClientName, listGrants, oauthCleanup, parseScope, redirectUriAllowed } from "@/server/oauth/service";
 import { putObject, storageKey } from "@/server/storage/s3";
 import { submit } from "@/server/submissions/submit";
@@ -75,7 +76,7 @@ function authorizeUrl(clientId: string, challenge: string, extra: Record<string,
   return u.href;
 }
 
-const getAuthorize = (url: string, session?: string) => authorizeGet(new Request(url, { headers: session ? { cookie: `plica_session=${session}` } : {} }));
+const getAuthorize = (url: string, session?: string) => authorizeGet(new Request(url, { headers: { "x-forwarded-for": testIp(), ...(session ? { cookie: `plica_session=${session}` } : {}) } }));
 
 function hiddenFields(html: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -85,7 +86,7 @@ function hiddenFields(html: string): Record<string, string> {
 }
 
 const postAuthorize = (fields: Record<string, string>, session: string, origin = APP) =>
-  authorizePost(new Request(`${APP}/oauth/authorize`, { method: "POST", headers: { cookie: `plica_session=${session}`, origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() }));
+  authorizePost(new Request(`${APP}/oauth/authorize`, { method: "POST", headers: { cookie: `plica_session=${session}`, origin, "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": testIp() }, body: new URLSearchParams(fields).toString() }));
 
 const token = (params: Record<string, string>) => tokenPost(new Request(`${APP}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params).toString() }));
 
@@ -242,7 +243,8 @@ describe("Autorisierung und Token", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...MCP_TOOL_NAMES].sort());
     for (const t of tools) {
-      expect(t.annotations?.openWorldHint, t.name).toBe(false);
+      // Nur der Statuswechsel wirkt nach außen (Automationen mit E-Mail und Webhook)
+      expect(t.annotations?.openWorldHint, t.name).toBe(t.name === "einsendung_status_setzen");
       expect(t.annotations?.destructiveHint, t.name).toBe(false);
     }
     expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual(["datei_herunterladen", "einsendung_lesen", "einsendungen_auflisten", "einsendungen_statistik", "formular_lesen", "formulare_auflisten"]);
@@ -644,11 +646,13 @@ describe("Härtung /mcp", () => {
     for (let i = 0; i < 31; i++) statuses.push((await rawMcp(`plca_${randomToken()}`, undefined, ip)).status);
     expect(statuses.slice(0, 30).every((s) => s === 401)).toBe(true);
     expect(statuses[30]).toBe(429);
-    // Auch ein gültiges Token von dieser Adresse wartet; andere Adressen nicht
+    // Gültige Tokens von dieser Adresse (geteilte Egress-IPs eines Assistenten) kommen durch,
+    // Anfragen ohne Token bekommen weiter 401 mit dem Hinweis auf die Anmeldung
     const { workspace, user } = await makeWorkspace("MCP IP");
     const c = await obtainTokens(user.id, workspace.id);
-    expect((await rawMcp(c.tokens.access_token, undefined, ip)).status).toBe(429);
-    expect((await rawMcp(c.tokens.access_token)).status).toBe(200);
+    expect((await rawMcp(c.tokens.access_token, undefined, ip)).status).toBe(200);
+    expect((await rawMcp(null, undefined, ip)).status).toBe(401);
+    expect((await rawMcp("kaputt", undefined, ip)).status).toBe(429);
   });
 
   it("Körper über 512 KB wird abgewiesen, auch ohne Content-Length", async () => {
@@ -735,5 +739,111 @@ describe("Härtung Registrierung und Zustimmung", () => {
     const next = new URL(ok.headers.get("location")!).searchParams.get("next")!;
     expect(next.length).toBeGreaterThan(1500);
     expect(safeNextPath(next)).toBe(next);
+  });
+});
+
+/* ---------------- Zweite Prüfrunde ---------------- */
+
+describe("Prüfrunde 2", () => {
+  it("M1: JSON-RPC-Batches werden abgewiesen, nichts wird ausgeführt", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Batch");
+    const { submissionId } = await submission(workspace.id, user.id);
+    const c = await obtainTokens(user.id, workspace.id);
+    const call = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "einsendung_status_setzen", arguments: { einsendung_ids: [submissionId], status: "done" } } });
+    const r = await rawMcp(c.tokens.access_token, [call(1), call(2)]);
+    expect(r.status).toBe(400);
+    expect((await r.json()).error.code).toBe(-32600);
+    expect((await db.query.submissions.findFirst({ where: eq(schema.submissions.id, submissionId) }))!.status).toBe("new");
+    expect((await rawMcp(c.tokens.access_token, [])).status).toBe(400);
+  });
+
+  it("M1: Antworten über der Gesamtgrenze werden verworfen", async () => {
+    const small = await cappedResponse(new Response(JSON.stringify({ a: "x".repeat(10) }), { headers: { "content-type": "application/json" } }), 1000);
+    expect(small?.headers.get("cache-control")).toBe("no-store");
+    expect(await small?.json()).toEqual({ a: "xxxxxxxxxx" });
+    expect(await cappedResponse(new Response("ü".repeat(600)), 1000)).toBeNull();
+    expect((await cappedResponse(new Response(null, { status: 202 }), 10))?.status).toBe(202);
+  });
+
+  it("L1: Wiederholfenster nur mit Zugriff auf den Workspace", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Replay-Rolle");
+    const c = await obtainTokens(user.id, workspace.id);
+    expect((await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).status).toBe(200);
+    // Mitgliedschaft am Dienst vorbei weg: auch die Wiederholung binnen 30 s scheitert
+    await db.delete(schema.memberships).where(eq(schema.memberships.userId, user.id));
+    const replay = await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId });
+    expect(replay.status).toBe(400);
+    expect(JSON.stringify(await replay.json())).not.toContain("plca_");
+
+    const b = await makeWorkspace("MCP Replay-gesperrt");
+    const d = await obtainTokens(b.user.id, b.workspace.id);
+    expect((await token({ grant_type: "refresh_token", refresh_token: d.tokens.refresh_token, client_id: d.clientId })).status).toBe(200);
+    await db.update(schema.users).set({ disabledAt: new Date() }).where(eq(schema.users.id, b.user.id));
+    expect((await token({ grant_type: "refresh_token", refresh_token: d.tokens.refresh_token, client_id: d.clientId })).status).toBe(400);
+  });
+
+  it("L2: parallele Einlösungen – genau eine gewinnt, ihr Grant wird widerrufen", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Code-Rennen");
+    const c = await obtainCode(user.id, workspace.id);
+    const params = { grant_type: "authorization_code", code: c.code, redirect_uri: CALLBACK, client_id: c.clientId, code_verifier: c.verifier };
+    const res = await Promise.all([token(params), token(params), token(params)]);
+    const statuses = res.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 400, 400]);
+    const winner = await res.find((r) => r.status === 200)!.json();
+    expect((await rawMcp(winner.access_token)).status).toBe(401);
+    expect(await grantRevoked(user.id, workspace.id)).toBe(true);
+    expect(await db.select().from(schema.oauthGrants).where(eq(schema.oauthGrants.userId, user.id))).toHaveLength(1);
+  });
+
+  it("L2: ein Fehlversuch verbraucht den Code trotz Transaktion", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Code-Fehlversuch");
+    const c = await obtainCode(user.id, workspace.id);
+    const bad = await token({ grant_type: "authorization_code", code: c.code, redirect_uri: CALLBACK, client_id: c.clientId, code_verifier: pkce().verifier });
+    expect(bad.status).toBe(400);
+    const good = await token({ grant_type: "authorization_code", code: c.code, redirect_uri: CALLBACK, client_id: c.clientId, code_verifier: c.verifier });
+    expect(good.status).toBe(400);
+  });
+
+  it("L4: kodierte Schrägstriche, Backslashes und Punktsegmente scheitern auch bei Präfix-Einträgen", () => {
+    const allow = ["https://c.example/oauth/", "https://b.example"];
+    for (const uri of ["https://c.example/oauth/%2F..%2Fadmin", "https://c.example/oauth/%2fx", "https://c.example/oauth/%5Cx", "https://c.example/oauth/%2e%2e/x", "https://c.example/oauth/%2E/x", "https://c.example/oauth/..%5c", "https://b.example/a\\b", "https://c.example/oauth/../x", "https://c.example/oauth/./cb", "http://127.0.0.1:5000/%2F"])
+      expect(redirectUriAllowed(uri, allow), uri).toBe(false);
+    expect(redirectUriAllowed("https://c.example/oauth/cb.v2", allow)).toBe(true);
+  });
+
+  it("L5: Nachfolgepaar wird gelöscht, sobald es benutzt ist", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Nachfolger");
+    const c = await obtainTokens(user.id, workspace.id);
+    const t2 = await (await token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId })).json();
+    const row = async (t: string) => (await db.select().from(schema.oauthTokens).where(eq(schema.oauthTokens.tokenHash, sha256(t))))[0];
+    expect((await row(c.tokens.refresh_token)).successor).toBeTruthy();
+    const t3 = await (await token({ grant_type: "refresh_token", refresh_token: t2.refresh_token, client_id: c.clientId })).json();
+    expect((await row(c.tokens.refresh_token)).successor).toBeNull();
+    expect((await row(t2.refresh_token)).successor).toBeTruthy();
+    expect(t3.refresh_token).toBeTruthy();
+  });
+
+  it("L6: Index auf oauth_codes.user_id, CHECK auf oauth_tokens.kind", async () => {
+    const idx = await db.execute(sql`select indexdef from pg_indexes where tablename = 'oauth_codes' and indexname = 'oauth_codes_user_idx'`);
+    expect(JSON.stringify(idx)).toContain("user_id");
+    const { workspace, user } = await makeWorkspace("MCP Check");
+    const c = await obtainTokens(user.id, workspace.id);
+    const g = await db.query.oauthGrants.findFirst({ where: eq(schema.oauthGrants.userId, user.id) });
+    await expect(db.execute(sql`insert into oauth_tokens (token_hash, grant_id, kind, expires_at) values (${randomToken()}, ${g!.id}, 'admin', now())`)).rejects.toThrow();
+    expect(c.tokens.access_token).toBeTruthy();
+  });
+
+  it("D1: Statuswechsel ist als Wirkung nach außen gekennzeichnet und erklärt", async () => {
+    const { workspace, user } = await makeWorkspace("MCP Außenwirkung");
+    const c = await obtainTokens(user.id, workspace.id);
+    const client = await connect(c.tokens.access_token);
+    const { tools } = await client.listTools();
+    const st = tools.find((t) => t.name === "einsendung_status_setzen")!;
+    expect(st.annotations?.openWorldHint).toBe(true);
+    expect(st.description).toMatch(/E-Mails/);
+    expect(st.description).toMatch(/Webhooks/);
+    expect(st.description).toMatch(/Bestätigung/);
+    expect(client.getInstructions()).toMatch(/E-Mails und Webhooks/);
+    await client.close();
   });
 });
