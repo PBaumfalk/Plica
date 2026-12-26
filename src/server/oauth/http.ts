@@ -66,6 +66,19 @@ export async function readCapped(req: Request, max: number): Promise<string | un
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/**
+ * Antwort des MCP-Transports puffern und begrenzen. null, wenn sie größer als `max` Bytes ist.
+ * Setzt `Cache-Control: no-store`.
+ */
+export async function cappedResponse(res: Response, max: number): Promise<Response | null> {
+  const text = await res.text();
+  if (Buffer.byteLength(text) > max) return null;
+  const headers = new Headers(res.headers);
+  headers.set("cache-control", "no-store");
+  headers.delete("content-length");
+  return new Response(text || null, { status: res.status, headers });
+}
+
 export async function readJsonBody(req: Request, max: number): Promise<unknown> {
   const text = await readCapped(req, max);
   if (text === undefined) return undefined;
