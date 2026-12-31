@@ -205,7 +205,7 @@ Automationen und Benachrichtigungen führt ein eigener Prozess aus, der **Worker
 - **Nichts geht verloren.** Beim Absenden schreibt PLICA die Antwort und den Auftrag für den Worker in derselben Datenbank-Transaktion. Gibt es die Antwort, gibt es auch den Auftrag.
 - **Ohne Worker passiert nichts.** Läuft der Worker nicht, bleiben Läufe auf „Läuft“ bzw. „Wartet auf den Worker …“ stehen und werden abgearbeitet, sobald er wieder läuft. Den Betrieb beschreibt [Kapitel 25](25-betrieb-cli.md).
 - **Schritte laufen nacheinander.** Ein Schritt beginnt erst, wenn der vorherige erledigt ist.
-- **Erledigtes wird nicht wiederholt.** Jeder erfolgreich ausgeführte Schritt wird sofort festgehalten. Bei einem neuen Versuch oder nach einem Absturz des Workers setzt PLICA beim ersten offenen Schritt fort. Bricht ein Worker ab, übernimmt nach etwa zwei Minuten ein anderer bzw. der neu gestartete Worker den Auftrag.
+- **At-least-once.** Beim Fortsetzen überspringt PLICA dauerhaft als erfolgreich gespeicherte Schritte. Zwischen externer Wirkung und Speicherung kann der Worker abbrechen. Auch bei einer verlorenen Antwort kann der nächste Versuch erneut zustellen. Empfänger müssen Duplikate erkennen. Nach Ausschöpfen der Versuche ist ein Fehler möglich.
 
 ### Wie PLICA mit Fehlern umgeht
 
@@ -228,7 +228,7 @@ Angezeigt werden Probleme der letzten 30 Tage, z. B. „Automation „Übergabe 
 Beheben Sie zuerst die Ursache – Mailserver, Zugangsdaten, Webhook-Ziel – und klicken Sie dann auf **Erneut versuchen**. PLICA setzt dort fort, wo es gescheitert ist:
 
 - **Benachrichtigungen und abgebrochene Aufträge** laufen ab der Stelle weiter, an der sie stehen geblieben sind. Ein Webhook behält dabei seine Zustell-ID.
-- **Fehlgeschlagene oder teilweise fehlgeschlagene Automationsläufe** werden im selben Lauf fortgesetzt. Schritte, die beim ersten Mal geklappt haben, überspringt PLICA – eine versandte Bestätigung geht nicht ein zweites Mal hinaus, eine Freigabe wird nicht erneut angefordert. Nur die fehlgeschlagenen und noch offenen Schritte laufen. Im Protokoll des Laufs steht dazu der Eintrag „Erneuter Versuch“ mit der Zahl der übersprungenen Schritte.
+- **Fehlgeschlagene oder teilweise fehlgeschlagene Automationsläufe** werden im selben Lauf fortgesetzt. Gespeicherte Erfolge werden übersprungen. Nur fehlgeschlagene und offene Schritte laufen. Das Protokoll nennt die Zahl der übersprungenen Schritte.
 
 Denselben Weg bietet im Protokoll der Knopf **Erneut ausführen** bei fehlgeschlagenen und teilweise fehlgeschlagenen Läufen. Läufe aus der Zeit vor Version 0002 der Datenbank (vor dem 23.10.2026) kennen ihre erledigten Schritte nicht; bei ihnen laufen beim Neustart alle Schritte noch einmal.
 

@@ -1,7 +1,8 @@
 /**
  * Workflow-Ausführung. Ein Job „workflow.run“ beschreibt ein Ereignis
  * (Auslöser + Antwort); alle passenden, aktiven Workflows des Formulars
- * laufen nacheinander. Jeder Schritt läuft über ctx.step genau einmal.
+ * laufen nacheinander. ctx.step überspringt gespeicherte Ergebnisse.
+ * Externe Effekte vor dem Commit können sich wiederholen.
  */
 import { logError } from "../lib/log";
 import "server-only";

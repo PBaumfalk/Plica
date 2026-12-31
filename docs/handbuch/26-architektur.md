@@ -104,7 +104,7 @@ Die Job-Queue liegt in PostgreSQL statt in einem eigenen Dienst wie Redis. Das s
 - Abholen mit `SELECT … FOR UPDATE SKIP LOCKED`; mehrere Worker sind möglich.
 - Idempotenzschlüssel verhindern doppelte Jobs für dasselbe Ereignis.
 - `pg_notify` weckt den Worker sofort nach dem Commit, zusätzlich fragt er alle 2 s ab.
-- Fortschritt je Schritt in `jobs.progress`: erledigte Schritte laufen nach Absturz oder Wiederholung nicht erneut.
+- **At-least-once.** Beim Fortsetzen überspringt PLICA dauerhaft als erfolgreich gespeicherte Schritte. Zwischen externer Wirkung und Speicherung kann der Worker abbrechen. Auch bei einer verlorenen Antwort kann der nächste Versuch erneut zustellen. Empfänger müssen Duplikate erkennen. Nach Ausschöpfen der Versuche ist ein Fehler möglich.
 - Fälligkeit über die Datenbankzeit (`now()`), damit Uhrabweichungen zwischen App und Datenbank keine Rolle spielen.
 
 Einzelheiten zu Wiederholungen und Absturzbehandlung: [Betrieb](25-betrieb-cli.md).

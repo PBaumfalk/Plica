@@ -94,7 +94,7 @@ Der Worker (`src/worker/main.ts`, eigener Container mit demselben Image) arbeite
 Verhalten im Einzelnen:
 
 - **Abholen:** Neue Jobs wecken den Worker über `LISTEN/NOTIFY` (Kanal `plica_jobs`); zusätzlich fragt er alle 2 s ab. Er nimmt Jobs mit `FOR UPDATE SKIP LOCKED`, mehrere Worker blockieren sich also nicht. Parallelität: `WORKER_CONCURRENCY` (Standard 4).
-- **Schritte nur einmal:** Jeder abgeschlossene Schritt einer Automation wird sofort im Job festgeschrieben. Nach Absturz oder Wiederholung führt der Worker erledigte Schritte nicht erneut aus.
+- **At-least-once.** Beim Fortsetzen überspringt PLICA dauerhaft als erfolgreich gespeicherte Schritte. Zwischen externer Wirkung und Speicherung kann der Worker abbrechen. Auch bei einer verlorenen Antwort kann der nächste Versuch erneut zustellen. Empfänger müssen Duplikate erkennen. Nach Ausschöpfen der Versuche ist ein Fehler möglich.
 - **Wiederholung:** Scheitert ein Job, plant der Worker ihn neu: nach etwa 30 s, 1, 2, 4 … Minuten bis höchstens 6 Stunden, jeweils mit ±20 % Streuung. Standard sind 12 Versuche, zusammen rund 16 Stunden (etwa für einen SMTP-Ausfall). Danach ist der Job `dead`.
 - **Endgültige Fehler** (etwa eine Antwort HTTP 400 eines Webhook-Ziels) setzen den Job ohne weitere Versuche auf `failed`.
 - **Absturz:** Laufende Jobs melden sich alle 30 s. Bleibt die Meldung 2 Minuten aus, reiht ein Worker den Job wieder ein (oder setzt ihn auf `dead`, wenn die Versuche erschöpft sind). Die Prüfung läuft einmal pro Minute.
