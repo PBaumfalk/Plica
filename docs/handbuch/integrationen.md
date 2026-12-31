@@ -234,10 +234,10 @@ Antworten Sie bei falscher Signatur mit `401`. PLICA wertet das als endgültige 
 ### Zustellung und Wiederholung
 
 - **Erfolg** ist jede Antwort mit Status 2xx.
-- **Zeitlimit 10 Sekunden.** Antwortet das Ziel langsamer, gilt der Versuch als gescheitert – auch wenn Ihr System die Daten verarbeitet hat. Bestätigen Sie deshalb sofort mit `2xx` und verarbeiten Sie danach.
+- **Zeitlimit 10 Sekunden.** Antwortet das Ziel langsamer, gilt der Versuch als gescheitert – auch wenn Ihr System die Daten verarbeitet hat. Bestätigen Sie erst nach validierter, dauerhaft gespeicherter Annahme oder erfolgreicher Verarbeitung mit `2xx`. Bei Speicherausfall etwa `503` senden.
 - **Automatische Wiederholung** bei Netzfehlern, Zeitüberschreitung, `429` und `5xx`: mit wachsenden Abständen von 30 Sekunden bis 6 Stunden, insgesamt bis zu 12 Versuche über rund 15 Stunden. Alle Versuche tragen dieselbe `X-Plica-Delivery`.
-- **Andere 4xx-Antworten** gelten als endgültige Ablehnung und werden nicht wiederholt. Der Lauf erscheint als fehlgeschlagen und lässt sich nach einer Korrektur erneut anstoßen ([Kapitel 8](08-automationen.md#fehlgeschlagene-zustellungen-erneut-versuchen)). Ein solcher Neustart ist ein neuer Lauf mit **neuer** Zustell-ID.
-- **Mindestens einmal.** Ihr Empfänger kann dieselbe Nachricht mehrfach erhalten, etwa wenn das Zeitlimit knapp überschritten wurde oder der Worker genau zwischen Zustellung und Protokollierung abbricht. Speichern Sie `X-Plica-Delivery` und verarbeiten Sie jede ID nur einmal. Weil ein manueller Neustart eine neue ID erzeugt, sollte Ihr System zusätzlich prüfen, ob es zu `submission.id` und `event` schon einen Datensatz angelegt hat.
+- **Andere 4xx-Antworten** gelten als endgültige Ablehnung und werden nicht wiederholt. Der Lauf erscheint als fehlgeschlagen und lässt sich nach einer Korrektur erneut anstoßen ([Kapitel 8](08-automationen.md#fehlgeschlagene-zustellungen-erneut-versuchen)). Das Fortsetzen desselben Laufs behält die ID aus Lauf und Schritt. Ein separater neuer Lauf erhält eine neue ID.
+- **Mindestens einmal.** Ihr Empfänger kann dieselbe Nachricht mehrfach erhalten, etwa wenn das Zeitlimit knapp überschritten wurde oder der Worker genau zwischen Zustellung und Protokollierung abbricht. Speichern Sie `X-Plica-Delivery` und verarbeiten Sie jede ID nur einmal. Weil ein separater Lauf eine neue ID erzeugt, sollte Ihr System zusätzlich prüfen, ob es zu `submission.id` und `event` schon einen Datensatz angelegt hat.
 - **Weiterleitungen** folgt PLICA bis zu dreimal und prüft jedes Ziel erneut. Bei `301`, `302` und `303` wird daraus wie im Browser ein `GET` ohne Body. Tragen Sie deshalb immer die endgültige Adresse ein.
 - Jeder Versuch steht mit Ergebnis und HTTP-Status im **Protokoll** der Automation.
 
@@ -261,73 +261,56 @@ Soll ein System im eigenen LAN beliefert werden, etwa ein Empfangsdienst neben j
 
 Ausgangslage wie in [Kapitel 8](08-automationen.md#beispiel-mandantenaufnahme-mit-freigabe-und-übergabe-an-j-lawyer): Nach der Freigabe durch die Anwältin sendet die Automation „Übergabe an j-lawyer“ einen Webhook an `http://192.168.10.5:8090/plica`. PLICA ändert j-lawyer nicht; dazwischen sitzt ein kleiner Empfangsdienst, den Ihre IT betreibt.
 
-Voraussetzungen:
+### Lokale Vorlage mit dauerhaftem Eingang
 
-- `WEBHOOK_ALLOW_PRIVATE=true` auf dem PLICA-Server,
-- ein API-Schlüssel mit **Lesen und schreiben**, angelegt von einer Person mit mindestens der Rolle Prüfer,
-- das Webhook-Geheimnis aus **Einstellungen → API und Webhooks**.
+[Empfänger](../../examples/inbox/receiver.py) und [Tests](../../examples/inbox/test_receiver.py)
+benötigen Python 3.11+ mit SQLite ab 3.35. Die Vorlage schreibt nur eine
+Freigabereferenz in ein lokales Mock-Ziel. Sie ruft weder j-lawyer noch die
+PLICA-API auf und setzt keinen fachlichen Status in PLICA.
 
-```js
-// plica-empfang.mjs – Node.js 20 oder neuer, ohne weitere Pakete
-import http from "node:http";
-import { createHmac, timingSafeEqual } from "node:crypto";
+Im Checkout erst `python3 -B examples/inbox/test_receiver.py -v` ausführen.
+Für den manuellen Betrieb den absoluten Pfad zu receiver.py als $SCRIPT setzen.
+In beiden Terminals dasselbe private, dauerhafte Arbeitsverzeichnis außerhalb
+des Checkouts nutzen (Modus 0700, ein Workspace pro Verzeichnis). Nur dem
+Empfangsprozess das Workspace-Geheimnis über die Umgebung
+`PLICA_WEBHOOK_SECRET` bereitstellen. Keine Geheimnisse in Kommandozeilen.
 
-const SECRET = process.env.PLICA_WEBHOOK_SECRET; // Webhook-Geheimnis
-const API = process.env.PLICA_API;               // z. B. https://plica.kanzlei.local/api/v1
-const TOKEN = process.env.PLICA_TOKEN;           // plc_… mit „Lesen und schreiben“
-const erledigt = new Set();                      // im Betrieb: Datenbanktabelle mit eindeutiger Spalte
-
-function verifyPlica(rawBody, header, secret, toleranceSec = 300) {
-  const p = Object.fromEntries(String(header ?? "").split(",").map((x) => x.split("=", 2)));
-  const t = Number(p.t);
-  if (!Number.isFinite(t) || !p.v1 || Math.abs(Date.now() / 1000 - t) > toleranceSec) return false;
-  const expected = createHmac("sha256", secret).update(`${p.t}.${rawBody}`).digest("hex");
-  const a = Buffer.from(expected);
-  const b = Buffer.from(p.v1);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-http
-  .createServer((req, res) => {
-    if (req.method !== "POST") return res.writeHead(405).end();
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8");
-      if (!verifyPlica(raw, req.headers["x-plica-signature"], SECRET)) return res.writeHead(401).end();
-      res.writeHead(200).end(); // sofort bestätigen, danach verarbeiten
-
-      const delivery = String(req.headers["x-plica-delivery"]);
-      const msg = JSON.parse(raw);
-      const key = `${msg.submission.id}:${msg.event}`;
-      if (msg.test || erledigt.has(delivery) || erledigt.has(key)) return;
-      erledigt.add(delivery).add(key);
-      uebernehmen(msg).catch((e) => console.error("Übernahme fehlgeschlagen:", e.message));
-    });
-  })
-  .listen(8090);
-
-async function uebernehmen({ event, submission }) {
-  if (event !== "approval.approved") return;
-  const auth = { authorization: `Bearer ${TOKEN}` };
-
-  // 1. Aufnahmebogen als PDF holen
-  const pdf = Buffer.from(await (await fetch(`${API}/submissions/${submission.id}/pdf`, { headers: auth })).arrayBuffer());
-
-  // 2. In j-lawyer Kontakt und Akte anlegen und das PDF ablegen –
-  //    hier rufen Sie die REST-API Ihrer j-lawyer-Installation auf.
-  await anlegenInJLawyer(submission.answers, pdf);
-
-  // 3. In PLICA zurückmelden (tags ersetzt die Liste, daher die bisherigen mitsenden)
-  await fetch(`${API}/submissions/${submission.id}`, {
-    method: "PATCH",
-    headers: { ...auth, "content-type": "application/json" },
-    body: JSON.stringify({ status: "done", tags: [...new Set([...submission.tags, "akte-angelegt"])] }),
-  });
-}
+```bash
+python3 "$SCRIPT" serve    # POST http://127.0.0.1:8090/plica
+# Zweites Terminal
+python3 "$SCRIPT" status
+python3 "$SCRIPT" work     # genau einen offenen Auftrag bearbeiten
 ```
 
-Danach steht die Antwort in PLICA auf Erledigt mit dem Tag `akte-angelegt`, und der Verlauf zeigt jeden Schritt. Die Kollisionsprüfung und die Annahmeentscheidung bleiben bei der Anwältin – genau dafür steht die Freigabe vor dem Webhook.
+Loopback ist nur lokal erreichbar. Für das LAN-Beispiel einen geschützten
+TLS-Proxy mit Zeit- und Größenlimits vorschalten, keine Bodies oder Header
+protokollieren und die oben beschriebene Netzfreigabe prüfen. Keine echten
+Daten in der Vorlage verwenden.
+
+- HMAC über Zeit und Rohbytes, Zeitfenster 300 Sekunden (401). Ungültiges
+  JSON oder fehlende Referenzen ergeben 400, fremde Ereignisse 422.
+  Signierte Tests erhalten 204 ohne Auftrag. Ein Testheader allein reicht nicht.
+- 202 folgt erst nach dem SQLite-Commit in `inbox.db`. Die Delivery-ID ist
+  unsigniert. Eine widersprüchliche Zuordnung ergibt 409. Maßgeblich ist
+  die signierte Kombination aus Ereignis, Formular und Antwort. Auch eine
+  neue ID für dieselbe Freigabe erzeugt keinen zweiten Auftrag. Das gilt,
+  solange die Schlüssel erhalten bleiben, und fasst absichtlich auch spätere
+  Freigaben derselben Antwort zusammen. Antworten selbst werden nicht archiviert.
+- Nur einen Worker starten. `work` übernimmt pending als running.
+  Nur bestätigter Zielerfolg ergibt done. Der Mock in `mock.db` erzwingt
+  eindeutige Referenzen. Bei sicherer Nichtannahme (im Test 503) folgt
+  failed. Mit `retry 1` und danach `work` erneut versuchen (1 = Auftragsnummer).
+- Timeout und unbekannte Ergebnisse bleiben uncertain. Nach Prozessverlust
+  zuerst sicherstellen, dass kein Worker mehr läuft, dann `recover` ausführen.
+  Das stellt running auf uncertain. Vor jeder Freigabe die ref der Job-ID in
+  jobs mit records im Ziel abgleichen. Nur bei belegtem Erfolg `confirmed 1`,
+  bei sicher ausgeschlossener Wirkung `absent 1` und danach `work`.
+  Andernfalls offen lassen. Status regelmäßig kontrollieren.
+- Bei einem echten Adapter ist selbst 503 ohne entsprechende Zielgarantie
+  ungewiss. Dann ebenfalls uncertain setzen. Für Kontakt, Akte, PDF und
+  Rückmeldung jeweils eigene Fortschritte und stabile Zielschlüssel führen.
+  Ein erfolgreicher Webhook belegt hier nur den Eingang. Es gibt keine
+  Exactly-once-Garantie über Systemgrenzen.
 
 ## Ideen für die Anbindung eigener Systeme
 

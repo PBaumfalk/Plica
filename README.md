@@ -15,8 +15,11 @@ visuellen Editor, teilen es per Link, QR-Code oder auf Ihrer Website, und wer es
 ausfüllt, braucht kein Konto. Die Antworten bearbeitet Ihr Team an einem Ort, mit
 Status, Notizen, Export, PDF und Automationen.
 
-PLICA braucht keine Cloud und kein Abo und sendet keine Daten an Dritte.
-Formulare, Antworten und Dateien bleiben auf Ihrem Server. Die Auswertung zählt
+PLICA läuft selbst gehostet ohne Cloudpflicht, Abo oder Telemetrie.
+Je nach Konfiguration erhalten etwa SMTP-Anbieter und Mailadressaten,
+Webhook-Ziele, externe Speicher, OIDC- und KI-Dienste Daten.
+Siehe [Architektur](docs/handbuch/26-architektur.md) und
+[Datenschutz](docs/datenschutz.md). Die Auswertung zählt
 Aufrufe ohne Cookies und ohne IP-Adressen.
 
 *Plica* ist lateinisch für **Falz**, die Linie, an der ein Blatt umgeschlagen
@@ -138,8 +141,8 @@ Adresse und Einrichtungscode. Jeden Befehl zeigt Claude vorher an.
   mit Prüfsumme ([Kapitel 7](docs/handbuch/07-export-pdf.md))
 - **Automationen und Freigaben:** E-Mail an das Team, Eingangsbestätigung,
   Vier-Augen-Freigabe, signierte Webhooks an CRM, Ticketsystem oder
-  Fachsoftware; eine dauerhafte Warteschlange führt jeden Schritt genau einmal
-  aus ([Kapitel 8](docs/handbuch/08-automationen.md))
+  Fachsoftware; die Queue überspringt gespeicherte Abschlüsse. Externe Aktionen
+  können mehrfach erfolgen (At-least-once) ([Kapitel 8](docs/handbuch/08-automationen.md))
 - **Schnittstelle:** REST-API mit OpenAPI-Beschreibung
   ([Integrationen](docs/handbuch/integrationen.md))
 - **KI-Assistenten (optional):** MCP-Server mit eigener OAuth-Anmeldung, etwa
@@ -157,7 +160,7 @@ Adresse und Einrichtungscode. Jeden Befehl zeigt Claude vorher an.
 
 ## Datenschutz und Sicherheit
 
-- Keine Telemetrie und keine externen Dienste. Schriften und Programmteile
+- Keine Telemetrie im Standardbetrieb. Schriften und Programmteile
   liefert PLICA selbst aus; öffentliche Formulare setzen keine Tracking-Cookies.
 - Aufbewahrungsfristen je Workspace oder Formular, danach endgültige Löschung
   einschließlich Dateien ([Kapitel 12](docs/handbuch/12-datenschutz-aufbewahrung.md)).

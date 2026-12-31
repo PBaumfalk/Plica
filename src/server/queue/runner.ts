@@ -17,7 +17,7 @@ export class PermanentError extends Error {}
 
 export interface JobContext {
   job: Job;
-  /** Führt fn genau einmal aus (über Versuche hinweg) und merkt sich das Ergebnis. */
+  /** Verwendet gespeicherte Ergebnisse. Vor dem Commit kann sich fn wiederholen. */
   step<T>(key: string, fn: () => Promise<T>): Promise<T>;
   done(key: string): boolean;
   get<T>(key: string): T | undefined;

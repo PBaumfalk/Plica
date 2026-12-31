@@ -1,6 +1,6 @@
 /**
  * Dauerhafte Queue gegen eine echte PostgreSQL-Datenbank:
- * Wiederaufnahme nach Fehler/Absturz ohne doppelte Schritte.
+ * Wiederaufnahme nach Fehler/Absturz mit gespeichertem Fortschritt.
  * Eigene Datenbank, damit keine anderen Tests Jobs abgreifen.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -76,6 +76,25 @@ describe("Queue", () => {
     expect(await m.runner.runJob(j2, handler)).toBe("done");
     expect(calls).toEqual({ a: 1, b: 1 });
     expect((await job(j1.id)).status).toBe("done");
+  });
+
+  it("kann einen externen Effekt vor dem Fortschritts-Commit wiederholen", async () => {
+    await m.enqueue.enqueue("workflow.run", {}, { idempotencyKey: "commit-window" });
+    let calls = 0;
+    const handler = async (ctx: import("@/server/queue/runner").JobContext) => {
+      await ctx.step("send", async () => {
+        if (++calls === 1) throw new Error("Antwort nach Annahme verloren");
+        return true;
+      });
+    };
+    const [first] = await m.runner.claimJobs("test", 1);
+    expect(await m.runner.runJob(first, handler)).toBe("retry");
+    expect((await job(first.id)).progress).not.toHaveProperty("send");
+    await m.db.db.update(m.db.schema.jobs).set({ runAt: new Date(0) }).where(m.orm.eq(m.db.schema.jobs.id, first.id));
+    const [next] = await m.runner.claimJobs("test", 1);
+    expect(await m.runner.runJob(next, handler)).toBe("done");
+    expect(calls).toBe(2);
+    expect((await job(first.id)).progress).toEqual({ send: true });
   });
 
   it("holt Jobs eines abgestürzten Workers zurück und gibt nach maxAttempts auf", async () => {

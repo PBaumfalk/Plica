@@ -118,3 +118,26 @@ pnpm docs:abnahme http://localhost:3100 <Einrichtungscode>
 Das Skript (`scripts/handbuch-abnahme.mjs`) arbeitet mit den Beispieldaten aus dem Handbuch und drei Rollen: Inhaberin (Einrichtung, Einladung, Notiz, Generator), ReFa als Bearbeiterin (Vorlage, Veröffentlichen, Bearbeitung, PDF, Erledigt) und Mandantinnen ohne Konto. Am Ende steht eine Liste aller Prüfungen; schlägt eine fehl, endet es mit Code 1. Die Bilder werden überschrieben – prüfen Sie sie vor dem Einchecken. Die allgemeinen Bilder der Startseite (`docs/bilder/readme-*.png`, Beispiel „Kundenanfrage“) erzeugt entsprechend `pnpm docs:readme-bilder <url> <code>` auf einer eigenen frischen Instanz. Danach die Instanz mit `docker compose -p plica-doku down -v` entfernen.
 
 ← [Architektur](26-architektur.md) · weiter: [Bekannte Einschränkungen](28-bekannte-einschraenkungen.md) →
+
+## Minimaler Smoke-Test vor der Installation
+
+Vorab im Projektverzeichnis `bash examples/inbox/preflight.sh` ausführen. Der Test liest nur die Voraussetzungen.
+
+Im Checkout mit Node 24, pnpm und installierten Abhängigkeiten prüfen, ob
+`docker compose version` mindestens 2.24 liefert und `docker info` erfolgreich
+ist. Für den Quickstart außerdem git, curl und openssl prüfen. Erst auf einer
+frischen Testmaschine den [Installer](../../README.md#installation) starten
+und mit `curl -fsS http://localhost:3000/healthz` prüfen.
+
+Unabhängig vom Installer in einer **wegwerfbaren Entwicklungsumgebung**
+mit lokalem PostgreSQL aus `pnpm dev:services` und ohne URL-Overrides
+ausführen (das Testschema wird gelöscht):
+
+```bash
+pnpm test tests/integration/quickstart.test.ts
+```
+
+Der Test ruft den öffentlichen POST-Handler mit zwei identischen synthetischen
+Einreichungen auf und erwartet genau eine Antwort und einen wartenden
+Teamauftrag. Kein Worker, kein SMTP-Versand. Browser, Containerinstallation
+und tatsächlichen Empfang im Postfach separat prüfen.
